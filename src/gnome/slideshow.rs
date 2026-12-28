@@ -1,6 +1,6 @@
 use crate::{
     Error, Result,
-    domain::{Cycle, DAY_SECONDS},
+    domain::{Cycle, DAY_SECONDS, TimeOfDay},
 };
 use quick_xml::{
     Reader, Writer,
@@ -21,6 +21,15 @@ pub struct Anchor {
     pub hour: i32,
     pub minute: i32,
     pub second: i32,
+}
+
+impl Anchor {
+    pub(crate) fn time_of_day(self) -> Result<TimeOfDay> {
+        if !(0..24).contains(&self.hour) || !(0..60).contains(&self.minute) || self.second != 0 {
+            return Err(Error::new("Invalid slideshow start time"));
+        }
+        TimeOfDay::try_from((self.hour * 60 + self.minute) as u16)
+    }
 }
 
 #[derive(Debug, Eq, PartialEq, Deserialize)]
@@ -61,10 +70,7 @@ pub fn render(
     images: &[PathBuf; 4],
     assets_root: &Path,
 ) -> Result<Vec<u8>> {
-    let first = cycle.periods()[0].start;
-    if (anchor.hour, anchor.minute, anchor.second)
-        != (first.hour().into(), first.minute().into(), 0)
-    {
+    if anchor.time_of_day()? != cycle.periods()[0].start {
         return Err(Error::new(
             "The slideshow anchor does not match the first period",
         ));
@@ -104,10 +110,37 @@ pub fn render(
         }
     }
 
-    let expected = Wallpaper {
+    encode(&Wallpaper {
         starttime: anchor,
         segments,
-    };
+    })
+}
+
+pub(crate) fn reanchor(
+    xml: &[u8],
+    previous: Anchor,
+    anchor: Anchor,
+    assets_root: &Path,
+) -> Result<Vec<u8>> {
+    let mut slideshow = decode(xml)?;
+    if slideshow.starttime != previous || anchor.time_of_day()? != previous.time_of_day()? {
+        return Err(Error::new(
+            "The applied slideshow start time does not match",
+        ));
+    }
+    let root = assets_root.canonicalize()?;
+    for segment in &slideshow.segments {
+        // The decoder checks that transition paths match the adjacent static images.
+        if let Segment::Static { file, .. } = segment {
+            managed_path(Path::new(file), &root)?;
+        }
+    }
+    slideshow.starttime = anchor;
+    encode(&slideshow)
+}
+
+fn encode(slideshow: &Wallpaper) -> Result<Vec<u8>> {
+    let anchor = slideshow.starttime;
     let mut writer = Writer::new_with_indent(Vec::new(), ' ', 2);
     writer.write_event(Event::Decl(BytesDecl::new("1.0", Some("UTF-8"), None)))?;
     writer.write_event(Event::Start(BytesStart::new("background")))?;
@@ -123,7 +156,7 @@ pub fn render(
         text(&mut writer, key, &value.to_string())?;
     }
     writer.write_event(Event::End(BytesEnd::new("starttime")))?;
-    for segment in &expected.segments {
+    for segment in &slideshow.segments {
         match segment {
             Segment::Static { duration, file } => {
                 writer.write_event(Event::Start(BytesStart::new("static")))?;
@@ -150,8 +183,7 @@ pub fn render(
     writer.write_event(Event::End(BytesEnd::new("background")))?;
     let mut xml = writer.into_inner();
     xml.push(b'\n');
-    let decoded = decode(&xml)?;
-    if decoded != expected {
+    if &decode(&xml)? != slideshow {
         return Err(Error::new("The generated slideshow did not round-trip"));
     }
     Ok(xml)

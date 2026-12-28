@@ -58,7 +58,7 @@ JPEG, PNG and WebP are supported on the reference system, as is static AVIF thro
 
 Keep the managed data directory while using a Daylight wallpaper; GNOME reads the XML and images from it. Removing the DEB does not change wallpaper preferences or erase these files. Published revisions and originals are retained, including files no longer referenced by the library.
 
-The schedule uses manually entered local times and repeats every 86,400 seconds. After a time-zone or daylight-saving offset change, use **Realign Schedule** or reapply the saved collection. GNOME samples the schedule, so rendering need not switch on the exact second. In a session without writable GNOME wallpaper settings, the collection editor can still be used. Flatpak, Snap and other desktop environments are outside the current compatibility target.
+The schedule uses manually entered local times and repeats every 86,400 seconds. After a time-zone or daylight-saving offset change, use **Realign Schedule** to keep the wallpaper that is already playing aligned with local time. Any edits you saved after applying it stay unapplied; choose **Apply** to publish them. GNOME samples the schedule, so rendering need not switch on the exact second. In a session without writable GNOME wallpaper settings, the collection editor can still be used. Flatpak, Snap and other desktop environments are outside the current compatibility target.
 
 ## Tests and design
 

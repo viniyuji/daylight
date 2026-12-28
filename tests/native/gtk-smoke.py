@@ -163,6 +163,23 @@ def exercise(app, images):
     assert explicit is not None and explicit.unpack() == before[0]
     print("GTK detected an external override and did not undo it", flush=True)
 
+    assert background.set_string("picture-options", "none")
+    Gio.Settings.sync()
+    wait_for(lambda: find(app, "GNOME is set to hide the wallpaper", "label"), "hidden wallpaper")
+    activate(button("Apply"))
+    activate(button("Apply with Zoom"))
+    wait_for(lambda: find(app, "Active", "label"), "active collection with zoom")
+    for key, uri in zip(keys, before):
+        assert background.set_string(key, uri)
+    Gio.Settings.sync()
+    wait_for(lambda: find(app, "Wallpaper changed outside Daylight", "label"), "external wallpapers")
+    window_action("delete")
+    activate(button("Restore & Delete"))
+    wait_for(lambda: not collection_names(), "deleted active collection")
+    assert background.get_string("picture-options") == "none"
+    assert [background.get_user_value(key).unpack() for key in keys] == before
+    print("Restore & Delete restored the fit and preserved both external wallpapers", flush=True)
+
 
 def main():
     Atspi.set_timeout(2000, 4000)

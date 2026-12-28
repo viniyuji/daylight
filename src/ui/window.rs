@@ -513,7 +513,7 @@ impl Window {
                 (Some("GNOME is set to hide the wallpaper"), None)
             } else if status.needs_realign {
                 (
-                    Some("The local offset changed. Realign to use your scheduled times."),
+                    Some("The local offset changed. Realign the applied wallpaper schedule."),
                     (!busy).then_some("Realign Schedule"),
                 )
             } else {

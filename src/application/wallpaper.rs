@@ -1,4 +1,8 @@
-use crate::{Error, Result, domain::Id, storage::Store};
+use crate::{
+    Error, Result,
+    domain::Id,
+    storage::{Generation, Store},
+};
 use serde::{Deserialize, Serialize};
 
 use super::ports::{Changes, Clock, Desktop, Key, Setting, Settings};
@@ -18,6 +22,10 @@ impl Active {
         self.last
             .get(&key)
             .is_some_and(|last| now.get(&key) == Some(last))
+    }
+
+    fn owns_any(&self, now: &Settings) -> bool {
+        self.last.keys().any(|key| self.owns(*key, now))
     }
 
     fn intact(&self, now: &Settings) -> bool {
@@ -63,6 +71,12 @@ impl Default for Session {
 }
 
 impl Session {
+    fn intact_activation(&self, now: &Settings) -> Option<&Active> {
+        self.active
+            .as_ref()
+            .filter(|active| !self.interrupted && active.intact(now))
+    }
+
     pub(crate) fn check(&self) -> Result<()> {
         if self
             .active
@@ -114,9 +128,7 @@ pub fn status(store: &Store, desktop: &dyn Desktop, clock: &dyn Clock) -> Result
             None
         };
         Ok(Status {
-            restorable: active
-                .as_ref()
-                .is_some_and(|a| a.last.keys().any(|key| a.owns(*key, &now))),
+            restorable: active.as_ref().is_some_and(|a| a.owns_any(&now)),
             needs_realign: !external_change
                 && active.as_ref().is_some_and(|a| a.offset_seconds != offset),
             active,
@@ -151,15 +163,34 @@ pub fn apply(
     expected_revision: u64,
     enable_zoom: bool,
 ) -> Result<()> {
-    activate(
-        store,
-        desktop,
-        clock,
-        id,
-        expected_revision,
-        enable_zoom,
-        false,
-    )
+    store.locked(|| {
+        let library = store.read_library()?;
+        let collection = library.collection(id)?;
+        if collection.revision != expected_revision {
+            return Err(Error::new(
+                "The saved collection changed. Reload it before applying",
+            ));
+        }
+        let now = read(desktop)?;
+        let mut session = store.read_session()?;
+        recover(store, &mut session, &now)?;
+        let hidden = now[&Key::PictureOptions].effective == "none";
+        if hidden && !enable_zoom {
+            return Err(Error::new(
+                "GNOME is set to hide the wallpaper. Choose Apply with Zoom to enable it",
+            ));
+        }
+        for key in Key::URIS
+            .into_iter()
+            .chain(hidden.then_some(Key::PictureOptions))
+        {
+            ensure_writable(desktop, key)?;
+        }
+
+        let (anchor, offset) = clock.anchor(collection.cycle()?.periods()[0].start)?;
+        let generation = store.stage_generation(collection, anchor, offset)?;
+        activate_generation(store, desktop, &mut session, now, generation, hidden)
+    })
 }
 
 pub fn realign(
@@ -169,68 +200,95 @@ pub fn realign(
     id: &Id,
     revision: u64,
 ) -> Result<()> {
-    activate(store, desktop, clock, id, revision, false, true)
-}
-
-fn activate(
-    store: &Store,
-    desktop: &dyn Desktop,
-    clock: &dyn Clock,
-    id: &Id,
-    expected_revision: u64,
-    enable_zoom: bool,
-    realign_only: bool,
-) -> Result<()> {
     store.locked(|| {
-        let library = store.read_library()?;
-        let collection = library.collection(id)?;
-        if collection.revision != expected_revision {
-            return Err(Error::new("The saved collection changed. Reload it before applying"));
-        }
         let now = read(desktop)?;
         let mut session = store.read_session()?;
         recover(store, &mut session, &now)?;
-        let previous = session.active.as_ref().filter(|a| a.intact(&now) && !session.interrupted);
-        if realign_only && !previous.is_some_and(|a| &a.collection == id && a.revision == collection.revision) {
-            return Err(Error::new("The active wallpaper or collection changed. Use Apply to publish the saved collection"));
+        let active = session
+            .intact_activation(&now)
+            .filter(|active| &active.collection == id && active.revision == revision)
+            .ok_or_else(|| Error::new("The applied wallpaper changed before realignment"))?;
+        if now[&Key::PictureOptions].effective == "none" {
+            return Err(Error::new("GNOME is set to hide the wallpaper"));
         }
-        let hidden = now[&Key::PictureOptions].effective == "none";
-        if hidden && !enable_zoom {
-            return Err(Error::new("GNOME is set to hide the wallpaper. Choose Apply with Zoom to enable it"));
-        }
-        for key in Key::URIS.into_iter().chain(hidden.then_some(Key::PictureOptions)) {
+        for key in Key::URIS {
             ensure_writable(desktop, key)?;
         }
 
-        let (anchor, offset) = clock.anchor(collection.cycle()?.periods()[0].start)?;
-        let generation = store.stage_generation(collection, anchor, offset)?;
-        let uri = desktop.slideshow_uri(&store.generation_path(&generation.id))?;
-        let mut changes = Changes::from_iter(Key::URIS.map(|key| (key, Some(uri.clone()))));
-        if hidden {
-            changes.insert(Key::PictureOptions, Some("zoom".into()));
+        let generation = store.read_generation(&active.generation)?;
+        if generation.collection != active.collection
+            || generation.revision != active.revision
+            || generation.offset_seconds != active.offset_seconds
+        {
+            return Err(Error::new(
+                "The applied wallpaper manifest does not match the activation",
+            ));
         }
-        let mut original = previous.map(|a| a.original.clone()).unwrap_or_default();
-        let mut last = previous.map(|a| a.last.clone()).unwrap_or_default();
-        for (key, value) in &changes {
-            original.entry(*key).or_insert_with(|| now[key].clone());
-            last.insert(*key, Setting::explicit(value.clone().expect("activation writes explicit values")));
-        }
-        let next = Active {
-            collection: id.clone(), revision: collection.revision, generation: generation.id,
-            offset_seconds: offset, original, last,
-        };
-        execute(store, desktop, &mut session, Pending { before: now, changes, next: Some(next) })
+        let (anchor, offset) = clock.anchor(generation.anchor.time_of_day()?)?;
+        let generation = store.stage_realigned_generation(generation, anchor, offset)?;
+        activate_generation(store, desktop, &mut session, now, generation, false)
     })
 }
 
-pub fn restore(store: &Store, desktop: &dyn Desktop, allow_partial: bool) -> Result<()> {
-    store.locked(|| restore_locked(store, desktop, allow_partial))
+fn activate_generation(
+    store: &Store,
+    desktop: &dyn Desktop,
+    session: &mut Session,
+    before: Settings,
+    generation: Generation,
+    set_zoom: bool,
+) -> Result<()> {
+    let uri = desktop.slideshow_uri(&store.generation_path(&generation.id))?;
+    let mut changes = Changes::from_iter(Key::URIS.map(|key| (key, Some(uri.clone()))));
+    if set_zoom {
+        changes.insert(Key::PictureOptions, Some("zoom".into()));
+    }
+    let previous = session.intact_activation(&before);
+    let mut original = previous.map(|a| a.original.clone()).unwrap_or_default();
+    let mut last = previous.map(|a| a.last.clone()).unwrap_or_default();
+    for (key, value) in &changes {
+        original.entry(*key).or_insert_with(|| before[key].clone());
+        last.insert(
+            *key,
+            Setting::explicit(value.clone().expect("activation writes explicit values")),
+        );
+    }
+    let next = Active {
+        collection: generation.collection,
+        revision: generation.revision,
+        generation: generation.id,
+        offset_seconds: generation.offset_seconds,
+        original,
+        last,
+    };
+    execute(
+        store,
+        desktop,
+        session,
+        Pending {
+            before,
+            changes,
+            next: Some(next),
+        },
+    )
 }
 
-fn restore_locked(store: &Store, desktop: &dyn Desktop, allow_partial: bool) -> Result<()> {
-    let now = read(desktop)?;
-    let mut session = store.read_session()?;
-    recover(store, &mut session, &now)?;
+pub fn restore(store: &Store, desktop: &dyn Desktop, allow_partial: bool) -> Result<()> {
+    store.locked(|| {
+        let now = read(desktop)?;
+        let mut session = store.read_session()?;
+        recover(store, &mut session, &now)?;
+        restore_locked(store, desktop, &mut session, now, allow_partial)
+    })
+}
+
+fn restore_locked(
+    store: &Store,
+    desktop: &dyn Desktop,
+    session: &mut Session,
+    now: Settings,
+    allow_partial: bool,
+) -> Result<()> {
     let active = session
         .active
         .as_ref()
@@ -270,7 +328,7 @@ fn restore_locked(store: &Store, desktop: &dyn Desktop, allow_partial: bool) -> 
     execute(
         store,
         desktop,
-        &mut session,
+        session,
         Pending {
             before: now,
             changes,
@@ -290,15 +348,20 @@ pub fn delete(
         if let Some(desktop) = desktop {
             let now = read(desktop)?;
             recover(store, &mut session, &now)?;
-            if session.active.as_ref().is_some_and(|a| {
-                &a.collection == id && Key::URIS.iter().any(|key| a.owns(*key, &now))
-            }) {
-                if !restore_first {
-                    return Err(Error::new(
-                        "This collection is in use. Restore the wallpaper before deleting",
-                    ));
+            if let Some(active) = session.active.as_ref().filter(|a| &a.collection == id) {
+                if active.owns_any(&now) {
+                    if !restore_first {
+                        return Err(Error::new(
+                            "Daylight still manages settings for this collection. Use Restore & Delete",
+                        ));
+                    }
+                    restore_locked(store, desktop, &mut session, now, true)?;
+                } else {
+                    // Nothing to write to GNOME. Release the snapshot before removing its collection.
+                    session.active = None;
+                    session.interrupted = false;
+                    store.write_session(&session)?;
                 }
-                restore_locked(store, desktop, true)?;
             }
         } else if session.pending.is_some()
             || session.active.as_ref().is_some_and(|a| &a.collection == id)
@@ -400,10 +463,12 @@ fn recover(store: &Store, session: &mut Session, actual: &Settings) -> Result<Re
     {
         Recovery::NotCommitted
     } else {
-        // A partial activation can still own one of the URIs. Keep the candidate
-        // snapshot so that the user can explicitly restore only the settings we own.
+        // Even if both URIs changed externally, the attempted write may still own the fit.
         if let Some(next) = pending.next
-            && Key::URIS.iter().any(|key| next.owns(*key, actual))
+            && pending
+                .changes
+                .iter()
+                .any(|(key, value)| target_matches(key, value))
         {
             session.active = Some(next);
         }

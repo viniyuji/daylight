@@ -6,7 +6,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
-    io::{ErrorKind, Write},
+    io::{ErrorKind, Read, Write},
     path::PathBuf,
 };
 use tempfile::{Builder, NamedTempFile};
@@ -41,6 +41,18 @@ impl Store {
             .join("generated")
             .join(id.to_string())
             .join("wallpaper.xml")
+    }
+
+    pub(crate) fn read_generation(&self, id: &Id) -> Result<Generation> {
+        let path = self.generation_path(id).with_file_name("manifest.json");
+        let generation: Generation = atomic::read_json(&path)?
+            .ok_or_else(|| Error::new("The applied wallpaper manifest is missing"))?;
+        if &generation.id != id {
+            return Err(Error::new(
+                "The applied wallpaper manifest has a different identifier",
+            ));
+        }
+        Ok(generation)
     }
 
     pub fn stage_image(&self) -> Result<NamedTempFile> {
@@ -107,20 +119,52 @@ impl Store {
         }
         let paths = paths.try_into().expect("one path per phase");
         let xml = slideshow::render(&collection.cycle()?, anchor, &paths, &self.asset_root())?;
-        let id = Self::new_id()?;
         let generation = Generation {
-            id,
+            id: Self::new_id()?,
             collection: collection.id.clone(),
             revision: collection.revision,
             anchor,
             offset_seconds,
             assets: assets.try_into().expect("one image per phase"),
         };
+        self.publish_generation(generation, &xml)
+    }
+
+    pub(crate) fn stage_realigned_generation(
+        &self,
+        mut generation: Generation,
+        anchor: Anchor,
+        offset_seconds: i32,
+    ) -> Result<Generation> {
+        let path = self.generation_path(&generation.id);
+        let reanchor = || -> Result<Vec<u8>> {
+            // The four periods and their managed paths produce well under 1 MiB.
+            const MAX_XML: u64 = 1024 * 1024;
+            if !path.symlink_metadata()?.is_file() {
+                return Err(Error::new("Expected a regular managed slideshow"));
+            }
+            let mut xml = Vec::new();
+            fs::File::open(&path)?
+                .take(MAX_XML + 1)
+                .read_to_end(&mut xml)?;
+            if xml.len() as u64 > MAX_XML {
+                return Err(Error::new("The applied slideshow is too large"));
+            }
+            slideshow::reanchor(&xml, generation.anchor, anchor, &self.asset_root())
+        };
+        let xml = reanchor().map_err(|error| error.context(path.display()))?;
+        generation.id = Self::new_id()?;
+        generation.anchor = anchor;
+        generation.offset_seconds = offset_seconds;
+        self.publish_generation(generation, &xml)
+    }
+
+    fn publish_generation(&self, generation: Generation, xml: &[u8]) -> Result<Generation> {
         let generated = self.data.join("generated");
         atomic::private_dir(&generated)?;
         let staging = Builder::new().prefix(".staging-").tempdir_in(&generated)?;
         let mut file = NamedTempFile::new_in(staging.path())?;
-        file.write_all(&xml)?;
+        file.write_all(xml)?;
         file.as_file().sync_all()?;
         file.persist_noclobber(staging.path().join("wallpaper.xml"))
             .map_err(|e| e.error)?;

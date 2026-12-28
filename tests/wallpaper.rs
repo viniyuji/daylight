@@ -5,12 +5,13 @@ use daylight::{
         ports::{Changes, Clock, Desktop, Key, Setting, Settings},
         wallpaper,
     },
-    domain::{Asset, Collection, Format, TimeOfDay},
-    gnome::slideshow::Anchor,
-    storage::Store,
+    domain::{Asset, Collection, Format, Phase, TimeOfDay},
+    gnome::slideshow::{Anchor, validate},
+    storage::{Generation, Store},
 };
 use std::{
     cell::{Cell, RefCell},
+    fs,
     io::Write,
     path::{Path, PathBuf},
 };
@@ -119,23 +120,27 @@ impl Desktop for FakeDesktop {
     }
 }
 
-struct FakeClock(Cell<i32>);
+struct FakeClock {
+    offset: Cell<i32>,
+    day: Cell<i32>,
+}
+
 impl Clock for FakeClock {
     fn anchor(&self, start: TimeOfDay) -> Result<(Anchor, i32)> {
         Ok((
             Anchor {
                 year: 2026,
                 month: 12,
-                day: 28,
+                day: self.day.get(),
                 hour: start.hour().into(),
                 minute: start.minute().into(),
                 second: 0,
             },
-            self.0.get(),
+            self.offset.get(),
         ))
     }
     fn offset(&self) -> Result<i32> {
-        Ok(self.0.get())
+        Ok(self.offset.get())
     }
 }
 
@@ -171,7 +176,10 @@ fn setup() -> (tempfile::TempDir, Store, Collection, FakeDesktop, FakeClock) {
         store,
         scene,
         FakeDesktop::new(),
-        FakeClock(Cell::new(-10_800)),
+        FakeClock {
+            offset: Cell::new(-10_800),
+            day: Cell::new(28),
+        },
     )
 }
 
@@ -223,6 +231,87 @@ fn discovers_external_override_and_restores_only_the_unmodified_key() {
     let after = desktop.read().unwrap();
     assert_eq!(after[&Key::PictureUri], desktop.defaults[&Key::PictureUri]);
     assert_eq!(after[&Key::PictureUriDark].effective, "user:external");
+}
+
+#[test]
+fn delete_restores_only_the_fit_when_both_wallpapers_changed() {
+    let (_dir, store, scene, desktop, clock) = setup();
+    desktop.external(Key::PictureOptions, "none");
+    wallpaper::apply(&store, &desktop, &clock, &scene.id, scene.revision, true).unwrap();
+    desktop.external(Key::PictureUri, "user:new-light");
+    desktop.external(Key::PictureUriDark, "user:new-dark");
+    let mut expected = desktop.read().unwrap();
+    assert!(
+        wallpaper::status(&store, &desktop, &clock)
+            .unwrap()
+            .restorable
+    );
+
+    assert!(wallpaper::delete(&store, Some(&desktop), &scene.id, false).is_err());
+    desktop.blocked.set(Some(Key::PictureOptions));
+    assert!(wallpaper::delete(&store, Some(&desktop), &scene.id, true).is_err());
+    assert_eq!(
+        store.library().unwrap().collection(&scene.id).unwrap(),
+        &scene
+    );
+    assert_eq!(desktop.read().unwrap(), expected);
+    assert!(
+        wallpaper::status(&store, &desktop, &clock)
+            .unwrap()
+            .restorable
+    );
+
+    desktop.blocked.set(None);
+    wallpaper::delete(&store, Some(&desktop), &scene.id, true).unwrap();
+    expected.insert(Key::PictureOptions, Setting::explicit("none".into()));
+    assert_eq!(desktop.read().unwrap(), expected);
+    assert!(store.library().unwrap().collections.is_empty());
+    let status = wallpaper::status(&store, &desktop, &clock).unwrap();
+    assert!(status.active.is_none() && !status.restorable && !status.interrupted);
+}
+
+#[test]
+fn delete_releases_only_the_target_session_without_writing_overrides() {
+    let (_dir, store, scene, desktop, clock) = setup();
+    let other = collections::duplicate(&store, &scene.id).unwrap();
+    apply(&store, &desktop, &clock, &scene).unwrap();
+    desktop.external(Key::PictureUri, "user:new-light");
+    desktop.external(Key::PictureUriDark, "user:new-dark");
+    let expected = desktop.read().unwrap();
+    let writes = desktop.writes.get();
+
+    wallpaper::delete(&store, Some(&desktop), &other.id, false).unwrap();
+    let status = wallpaper::status(&store, &desktop, &clock).unwrap();
+    assert_eq!(status.active.unwrap().collection, scene.id);
+    assert!(!status.restorable);
+    wallpaper::delete(&store, Some(&desktop), &scene.id, false).unwrap();
+    assert!(
+        wallpaper::status(&store, &desktop, &clock)
+            .unwrap()
+            .active
+            .is_none()
+    );
+    assert!(store.library().unwrap().collections.is_empty());
+    assert_eq!(desktop.writes.get(), writes);
+    assert_eq!(desktop.read().unwrap(), expected);
+}
+
+#[test]
+fn delete_recovers_an_unconfirmed_activation_with_only_fit_still_owned() {
+    let (_dir, store, scene, desktop, clock) = setup();
+    desktop.external(Key::PictureOptions, "none");
+    desktop.mode.set(Commit::Unconfirmed);
+    assert!(wallpaper::apply(&store, &desktop, &clock, &scene.id, scene.revision, true).is_err());
+    desktop.external(Key::PictureUri, "user:new-light");
+    desktop.external(Key::PictureUriDark, "user:new-dark");
+    desktop.mode.set(Commit::Normal);
+    let mut expected = desktop.read().unwrap();
+    expected.insert(Key::PictureOptions, Setting::explicit("none".into()));
+
+    wallpaper::delete(&store, Some(&desktop), &scene.id, true).unwrap();
+    assert_eq!(desktop.read().unwrap(), expected);
+    let status = wallpaper::status(&store, &desktop, &clock).unwrap();
+    assert!(status.active.is_none() && !status.interrupted);
 }
 
 #[test]
@@ -281,7 +370,7 @@ fn zoom_is_opt_in_and_a_new_offset_flags_realign() {
     desktop.external(Key::PictureOptions, "none");
     assert!(apply(&store, &desktop, &clock, &scene).is_err());
     wallpaper::apply(&store, &desktop, &clock, &scene.id, scene.revision, true).unwrap();
-    clock.0.set(-7200);
+    clock.offset.set(-7200);
     assert!(
         wallpaper::status(&store, &desktop, &clock)
             .unwrap()
@@ -298,4 +387,106 @@ fn zoom_is_opt_in_and_a_new_offset_flags_realign() {
         desktop.read().unwrap()[&Key::PictureOptions].effective,
         "none"
     );
+}
+
+#[test]
+fn realign_keeps_the_applied_revision_after_saving_new_edits() {
+    let (_dir, store, scene, desktop, clock) = setup();
+    let previous = desktop.read().unwrap();
+    apply(&store, &desktop, &clock, &scene).unwrap();
+    let initial = wallpaper::status(&store, &desktop, &clock)
+        .unwrap()
+        .active
+        .unwrap();
+    let old_xml_path = store.generation_path(&initial.generation);
+    let old_xml = fs::read_to_string(&old_xml_path).unwrap();
+    let old_manifest: Generation =
+        serde_json::from_slice(&fs::read(old_xml_path.with_file_name("manifest.json")).unwrap())
+            .unwrap();
+    let mut edited = scene.clone();
+    edited.name = "Edited collection".into();
+    edited.fade_seconds = 0;
+    edited.slot_mut(Phase::Dawn).start = "04:30".parse().unwrap();
+    edited.slot_mut(Phase::Dawn).asset = None;
+    let saved = collections::save(&store, edited).unwrap();
+    assert!(saved.revision > initial.revision);
+    clock.offset.set(-7200);
+    clock.day.set(29);
+    assert!(
+        wallpaper::status(&store, &desktop, &clock)
+            .unwrap()
+            .needs_realign
+    );
+
+    wallpaper::realign(&store, &desktop, &clock, &scene.id, initial.revision).unwrap();
+
+    let status = wallpaper::status(&store, &desktop, &clock).unwrap();
+    assert!(!status.needs_realign && !status.external_change);
+    let active = status.active.unwrap();
+    assert_eq!(active.collection, scene.id);
+    assert_eq!(active.revision, initial.revision);
+    assert_ne!(active.generation, initial.generation);
+    let xml_path = store.generation_path(&active.generation);
+    let xml = fs::read_to_string(&xml_path).unwrap();
+    validate(xml.as_bytes()).unwrap();
+    assert_eq!(fs::read_to_string(&old_xml_path).unwrap(), old_xml);
+    assert_eq!(xml, old_xml.replacen("<day>28</day>", "<day>29</day>", 1));
+    let manifest: Generation =
+        serde_json::from_slice(&fs::read(xml_path.with_file_name("manifest.json")).unwrap())
+            .unwrap();
+    assert_eq!(manifest.revision, initial.revision);
+    assert_eq!(manifest.assets, old_manifest.assets);
+    assert_eq!(
+        manifest.anchor,
+        Anchor {
+            day: 29,
+            ..old_manifest.anchor
+        }
+    );
+    assert_eq!(manifest.offset_seconds, clock.offset.get());
+    let new_uri = Setting::explicit(desktop.slideshow_uri(&xml_path).unwrap());
+    let current = desktop.read().unwrap();
+    for key in Key::URIS {
+        assert_eq!(current[&key], new_uri);
+    }
+    assert_eq!(
+        store.library().unwrap().collection(&scene.id).unwrap(),
+        &saved
+    );
+    wallpaper::restore(&store, &desktop, false).unwrap();
+    assert_eq!(desktop.read().unwrap(), previous);
+}
+
+#[test]
+fn realign_keeps_settings_if_the_applied_xml_is_unavailable() {
+    let (_dir, store, scene, desktop, clock) = setup();
+    apply(&store, &desktop, &clock, &scene).unwrap();
+    let active = wallpaper::status(&store, &desktop, &clock)
+        .unwrap()
+        .active
+        .unwrap();
+    fs::remove_file(store.generation_path(&active.generation)).unwrap();
+    clock.offset.set(-7200);
+    let current = desktop.read().unwrap();
+    let writes = desktop.writes.get();
+
+    assert!(wallpaper::realign(&store, &desktop, &clock, &scene.id, scene.revision).is_err());
+    assert_eq!(desktop.read().unwrap(), current);
+    assert_eq!(desktop.writes.get(), writes);
+    let status = wallpaper::status(&store, &desktop, &clock).unwrap();
+    assert_eq!(status.active.unwrap().generation, active.generation);
+}
+
+#[test]
+fn realign_does_not_replace_an_external_wallpaper() {
+    let (_dir, store, scene, desktop, clock) = setup();
+    apply(&store, &desktop, &clock, &scene).unwrap();
+    desktop.external(Key::PictureUriDark, "user:new-dark");
+    clock.offset.set(-7200);
+    let current = desktop.read().unwrap();
+    let writes = desktop.writes.get();
+
+    assert!(wallpaper::realign(&store, &desktop, &clock, &scene.id, scene.revision).is_err());
+    assert_eq!(desktop.read().unwrap(), current);
+    assert_eq!(desktop.writes.get(), writes);
 }
