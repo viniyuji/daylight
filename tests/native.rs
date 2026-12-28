@@ -130,9 +130,11 @@ fn actual_gio_adapter_applies_two_uris_and_resets_the_original_backend_values() 
     let before = desktop.read().unwrap();
     let old = dir.path().join("previous.png");
     fs::write(&old, fixture("png")).unwrap();
-    let old_uri = gio::prelude::FileExt::uri(&gio::File::for_path(old));
+    let old_uri = gio::prelude::FileExt::uri(&gio::File::for_path(&old)).to_string();
+    // Both keys need a readable file: restore checks the schema default when a key is unset,
+    // and CI images do not ship those wallpaper files.
     desktop
-        .commit(&[(Key::PictureUri, Some(old_uri.into()))].into())
+        .commit(&Key::URIS.map(|key| (key, Some(old_uri.clone()))).into())
         .unwrap();
     let previous = desktop.read().unwrap();
     for fade in [60, 0] {
@@ -157,7 +159,9 @@ fn actual_gio_adapter_applies_two_uris_and_resets_the_original_backend_values() 
     }
     wallpaper::restore(&store, &desktop, false).unwrap();
     assert_eq!(desktop.read().unwrap(), previous);
-    desktop.commit(&[(Key::PictureUri, None)].into()).unwrap();
+    desktop
+        .commit(&Key::URIS.map(|key| (key, None)).into())
+        .unwrap();
     assert_eq!(desktop.read().unwrap(), before);
 }
 
