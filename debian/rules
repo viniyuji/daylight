@@ -1,0 +1,31 @@
+#!/usr/bin/make -f
+
+# Keep Cargo state in the source tree, including on builders without a home.
+export CARGO_HOME := $(CURDIR)/debian/cargo-home
+export CARGO_TARGET_DIR := $(CURDIR)/target
+
+%:
+	dh $@ --buildsystem=none
+
+override_dh_auto_build:
+	@test -d vendor || { printf '%s\n' 'Missing Cargo vendor directory; see debian/README.source.' >&2; exit 1; }
+	cargo build --locked --offline --release --bin daylight \
+		--config 'source.crates-io.replace-with="vendored-sources"' \
+		--config 'source.vendored-sources.directory="vendor"'
+
+# dh_clean normally removes *.orig, which includes checksummed crate files.
+override_dh_clean:
+	dh_clean -Xvendor/ target/ debian/cargo-home/
+
+# Cargo links Rust dependencies into the executable. Include their notices.
+execute_after_dh_installdocs:
+	set -e; \
+	for crate in vendor/*; do \
+		[ -d "$$crate" ] || continue; \
+		dest="debian/daylight/usr/share/doc/daylight/third-party/$${crate##*/}"; \
+		for notice in "$$crate"/LICEN[CS]E* "$$crate"/COPYING* "$$crate"/COPYRIGHT* \
+			"$$crate"/NOTICE* "$$crate"/UNLICENSE*; do \
+			[ -f "$$notice" ] || continue; \
+			install -D -m 0644 "$$notice" "$$dest/$${notice##*/}"; \
+		done; \
+	done

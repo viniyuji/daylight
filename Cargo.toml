@@ -1,0 +1,30 @@
+[package]
+name = "daylight"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+license = "GPL-3.0-only"
+description = "Dynamic wallpaper collections for GNOME"
+repository = "https://github.com/viniyuji/daylight"
+readme = "docs/README.md"
+
+[features]
+default = ["desktop"]
+desktop = ["dep:gtk", "dep:adw", "dep:gio", "dep:glib", "dep:gdk-pixbuf", "dep:libc"]
+
+[dependencies]
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+quick-xml = { version = "0.43.0", features = ["serialize"] }
+tempfile = "3.27.0"
+gtk = { package = "gtk4", version = "0.11.5", features = ["v4_10"], optional = true }
+adw = { package = "libadwaita", version = "0.9.2", features = ["v1_5"], optional = true }
+gio = { version = "0.22.11", optional = true }
+glib = { version = "0.22.11", features = ["v2_68"], optional = true }
+gdk-pixbuf = { version = "0.22.11", optional = true }
+libc = { version = "0.2", optional = true }
+
+[[bin]]
+name = "daylight"
+path = "src/main.rs"
+required-features = ["desktop"]

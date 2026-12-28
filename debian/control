@@ -1,0 +1,28 @@
+Source: daylight
+Section: gnome
+Priority: optional
+Maintainer: Vinícius Yuji <111237473+viniyuji@users.noreply.github.com>
+Build-Depends:
+ cargo (>= 1.92),
+ debhelper-compat (= 13),
+ libadwaita-1-dev (>= 1.5),
+ libgdk-pixbuf-2.0-dev,
+ libglib2.0-dev,
+ libglib2.0-dev-bin,
+ libgtk-4-dev (>= 4.10),
+ pkg-config,
+ rustc (>= 1.92),
+Standards-Version: 4.7.4
+Rules-Requires-Root: no
+Homepage: https://github.com/viniyuji/daylight
+
+Package: daylight
+Architecture: amd64
+Depends:
+ ${misc:Depends},
+ ${shlibs:Depends},
+ gsettings-desktop-schemas,
+Description: Scheduled dynamic wallpapers for GNOME
+ Daylight lets you build wallpaper collections from your own images, preview
+ the sequence, and set local times for dawn, day, dusk and night. GNOME
+ continues playing the daily schedule after the editor closes.

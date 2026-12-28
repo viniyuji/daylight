@@ -1,0 +1,6 @@
+{
+  "uuid": "daylight-probe@example.invalid",
+  "name": "Daylight playback test probe",
+  "description": "Observe wallpaper updates in a disposable GNOME session",
+  "shell-version": ["50"]
+}

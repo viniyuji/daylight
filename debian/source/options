@@ -1,0 +1,3 @@
+# Use explicit excludes so dpkg-source keeps checksummed Cargo vendor files,
+# including static libraries shipped as crate test fixtures.
+tar-ignore=.git

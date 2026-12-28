@@ -1,0 +1,39 @@
+Building the Daylight DEB
+=========================
+
+Use Ubuntu 26.04 LTS (amd64) with the Build-Depends from debian/control
+installed. For a local binary package, run `make deb` from the project
+root. It stages the source, vendors the locked dependencies (which may
+need network access), builds with Cargo offline, and saves the DEB in
+target/dist/ without installing it. See docs/README.md for usage.
+
+For a manual build or a source package, work in a disposable copy of the
+complete source: the Debian clean step removes target/, including local
+Cargo builds in that copy. Prepare the release source while online, using
+the checked-in Cargo.lock:
+
+    (
+        vendor_home=$(mktemp -d) || exit 1
+        trap 'rm -rf -- "$vendor_home"' EXIT
+        CARGO_HOME="$vendor_home" cargo vendor --locked vendor
+    )
+
+Keep vendor/ in the release source along with Cargo.lock and the original
+crate licenses. The Debian rules already configure the crates.io source
+replacement; do not copy cargo vendor's printed configuration to your
+personal Cargo configuration.
+
+Build the package as an ordinary user, now without a network connection:
+
+    dpkg-buildpackage -us -uc -b
+
+Use `dpkg-buildpackage -us -uc -S` to create the native source package
+with vendor/ for a later offline build.
+
+The package appears in the parent directory as daylight_0.1.0_amd64.deb.
+The build does not use a personal Cargo cache or start Daylight. To
+validate the metadata and the resulting package without installing it:
+
+    desktop-file-validate data/io.github.viniyuji.Daylight.desktop
+    appstreamcli validate --no-net data/io.github.viniyuji.Daylight.metainfo.xml
+    lintian ../daylight_0.1.0_amd64.deb

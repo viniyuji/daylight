@@ -1,0 +1,156 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<interface>
+  <object class="GtkScrolledWindow" id="editor">
+    <property name="hscrollbar-policy">never</property>
+    <property name="child">
+      <object class="AdwClamp">
+        <property name="maximum-size">860</property>
+        <property name="tightening-threshold">640</property>
+        <property name="child">
+          <object class="GtkBox">
+            <property name="orientation">vertical</property>
+            <property name="spacing">20</property>
+            <property name="margin-top">18</property>
+            <property name="margin-bottom">24</property>
+            <property name="margin-start">16</property>
+            <property name="margin-end">16</property>
+            <child>
+              <object class="GtkBox">
+                <property name="orientation">vertical</property>
+                <property name="spacing">8</property>
+                <child>
+                  <object class="GtkOverlay" id="preview">
+                    <property name="height-request">205</property>
+                    <property name="overflow">hidden</property>
+                    <style><class name="card"/><class name="daylight-preview"/></style>
+                    <property name="child">
+                      <object class="GtkPicture" id="preview_from">
+                        <property name="content-fit">cover</property>
+                      </object>
+                    </property>
+                    <child type="overlay">
+                      <object class="GtkPicture" id="preview_to">
+                        <property name="content-fit">cover</property>
+                        <property name="can-target">False</property>
+                      </object>
+                    </child>
+                    <child type="overlay">
+                      <object class="GtkLabel" id="preview_empty">
+                        <property name="label">Choose an image for this period</property>
+                        <property name="halign">center</property>
+                        <property name="valign">center</property>
+                        <property name="wrap">True</property>
+                        <style><class name="dim-label"/></style>
+                      </object>
+                    </child>
+                  </object>
+                </child>
+                <child>
+                  <object class="GtkBox">
+                    <property name="spacing">6</property>
+                    <child>
+                      <object class="GtkLabel" id="preview_label">
+                        <property name="hexpand">True</property>
+                        <property name="xalign">0</property>
+                        <property name="wrap">True</property>
+                        <style><class name="heading"/></style>
+                      </object>
+                    </child>
+                    <child>
+                      <object class="GtkButton" id="preview_now">
+                        <property name="label">Now</property>
+                        <property name="tooltip-text">Preview the current local time</property>
+                        <style><class name="flat"/></style>
+                      </object>
+                    </child>
+                  </object>
+                </child>
+                <child>
+                  <object class="GtkScale" id="preview_time">
+                    <property name="draw-value">False</property>
+                    <property name="tooltip-text">Preview time of day</property>
+                    <property name="adjustment">
+                      <object class="GtkAdjustment">
+                        <property name="lower">0</property>
+                        <property name="upper">86399</property>
+                        <property name="step-increment">60</property>
+                        <property name="page-increment">3600</property>
+                      </object>
+                    </property>
+                    <accessibility><property name="label">Preview time of day</property></accessibility>
+                  </object>
+                </child>
+              </object>
+            </child>
+            <child>
+              <object class="AdwPreferencesGroup">
+                <property name="title">Details</property>
+                <child><object class="AdwEntryRow" id="name"><property name="title">Name</property></object></child>
+                <child><object class="AdwEntryRow" id="description"><property name="title">Description</property></object></child>
+              </object>
+            </child>
+            <child>
+              <object class="AdwPreferencesGroup" id="schedule">
+                <property name="title">Daily Schedule</property>
+                <property name="description">Local time · each fade finishes at the next period’s start.</property>
+                <property name="header-suffix">
+                  <object class="GtkButton" id="import">
+                    <property name="label">Import Images…</property>
+                    <property name="valign">center</property>
+                  </object>
+                </property>
+              </object>
+            </child>
+            <child>
+              <object class="AdwPreferencesGroup">
+                <property name="title">Transitions</property>
+                <child>
+                  <object class="AdwActionRow">
+                    <property name="title">Crossfade</property>
+                    <property name="subtitle">Blend adjacent images throughout the schedule</property>
+                    <property name="activatable-widget">fade_enabled</property>
+                    <child type="suffix">
+                      <object class="GtkSwitch" id="fade_enabled">
+                        <property name="valign">center</property>
+                        <accessibility><property name="label">Crossfade between periods</property></accessibility>
+                      </object>
+                    </child>
+                  </object>
+                </child>
+                <child>
+                  <object class="AdwActionRow">
+                    <property name="title">Fade duration (seconds)</property>
+                    <child type="suffix">
+                      <object class="GtkSpinButton" id="fade">
+                        <property name="numeric">True</property>
+                        <property name="valign">center</property>
+                        <property name="width-chars">6</property>
+                        <property name="adjustment">
+                          <object class="GtkAdjustment">
+                            <property name="lower">1</property>
+                            <property name="upper">86399</property>
+                            <property name="value">60</property>
+                            <property name="step-increment">1</property>
+                            <property name="page-increment">30</property>
+                          </object>
+                        </property>
+                        <accessibility><property name="label">Fade duration in seconds</property></accessibility>
+                      </object>
+                    </child>
+                  </object>
+                </child>
+              </object>
+            </child>
+            <child>
+              <object class="GtkLabel" id="validation">
+                <property name="wrap">True</property>
+                <property name="xalign">0</property>
+                <style><class name="error"/></style>
+              </object>
+            </child>
+          </object>
+        </property>
+      </object>
+    </property>
+  </object>
+</interface>

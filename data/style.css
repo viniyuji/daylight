@@ -1,0 +1,11 @@
+.daylight-preview {
+  border-radius: 14px;
+}
+
+.daylight-thumb {
+  border-radius: 6px;
+}
+
+.daylight-captions {
+  font-variant-numeric: tabular-nums;
+}

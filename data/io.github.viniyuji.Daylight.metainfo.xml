@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.viniyuji.Daylight</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-only</project_license>
+  <name>Daylight</name>
+  <summary>Schedule dynamic wallpapers for GNOME</summary>
+  <description>
+    <p>
+      Build wallpaper collections from your own images, preview the sequence,
+      and set local times for dawn, day, dusk and night.
+    </p>
+    <p>
+      GNOME plays the daily schedule and optional crossfades even after Daylight
+      closes. You can restore your previous wallpaper from within the app.
+    </p>
+  </description>
+  <developer id="io.github.viniyuji">
+    <name>Vinícius Yuji</name>
+  </developer>
+  <url type="homepage">https://github.com/viniyuji/daylight</url>
+  <url type="bugtracker">https://github.com/viniyuji/daylight/issues</url>
+  <launchable type="desktop-id">io.github.viniyuji.Daylight.desktop</launchable>
+  <provides>
+    <binary>daylight</binary>
+  </provides>
+  <releases>
+    <release version="0.1.0" date="2026-12-28"/>
+  </releases>
+  <content_rating type="oars-1.1"/>
+</component>

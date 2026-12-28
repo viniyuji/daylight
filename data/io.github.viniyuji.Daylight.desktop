@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Daylight
+Comment=Schedule dynamic wallpapers for GNOME
+Exec=daylight
+Icon=io.github.viniyuji.Daylight
+Terminal=false
+StartupNotify=true
+Categories=GTK;Settings;DesktopSettings;
+Keywords=Wallpaper;Background;Slideshow;Schedule;
