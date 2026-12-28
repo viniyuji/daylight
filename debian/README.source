@@ -30,10 +30,10 @@ Build the package as an ordinary user, now without a network connection:
 Use `dpkg-buildpackage -us -uc -S` to create the native source package
 with vendor/ for a later offline build.
 
-The package appears in the parent directory as daylight_0.1.0_amd64.deb.
+The package appears in the parent directory as daylight_0.1.1_amd64.deb.
 The build does not use a personal Cargo cache or start Daylight. To
 validate the metadata and the resulting package without installing it:
 
     desktop-file-validate data/io.github.viniyuji.Daylight.desktop
     appstreamcli validate --no-net data/io.github.viniyuji.Daylight.metainfo.xml
-    lintian ../daylight_0.1.0_amd64.deb
+    lintian ../daylight_0.1.1_amd64.deb

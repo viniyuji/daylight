@@ -4,10 +4,10 @@ Daylight is a native GNOME app for building wallpapers that follow the time of d
 
 ## Install on Ubuntu
 
-The reference distribution is Ubuntu 26.04 LTS (`amd64`) with a GNOME session. From the directory containing the built DEB:
+The reference distribution is Ubuntu 26.04 LTS (`amd64`) with a GNOME session. Download the DEB from [GitHub Releases](https://github.com/viniyuji/daylight/releases) or build it locally. From the directory containing the DEB:
 
 ```sh
-sudo apt install ./daylight_0.1.0_amd64.deb
+sudo apt install ./daylight_0.1.1_amd64.deb
 ```
 
 Open **Daylight** from the GNOME app grid, or run `daylight` in your session as your normal user.
@@ -87,10 +87,23 @@ CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="/usr/bin/python3 tests/native/sess
 The same harness can run the GTK smoke test using `gir1.2-atspi-2.0`. Build the app first and launch it in the private session with `/usr/bin/python3 tests/native/session.py -- /usr/bin/python3 tests/native/gtk-smoke.py target/debug/daylight`. To exercise the DEB's actual desktop entry without installing it on the host:
 
 ```sh
-dpkg-deb --extract target/dist/daylight_0.1.0_amd64.deb target/installed
+dpkg-deb --extract target/dist/daylight_0.1.1_amd64.deb target/installed
 /usr/bin/python3 tests/native/session.py --data-dir target/installed/usr/share -- \
   env "PATH=$PWD/target/installed/usr/bin:$PATH" \
   /usr/bin/python3 tests/native/gtk-smoke.py
 ```
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the application design, [TECHNICAL_DECISIONS.md](TECHNICAL_DECISIONS.md) for compatibility evidence, and [ROADMAP.md](ROADMAP.md) for remaining verification.
+
+## GitHub Actions and releases
+
+[CI](https://github.com/viniyuji/daylight/actions/workflows/ci.yml) runs for pull requests into `main` and pushes to `main`. It checks the GTK-free suite on Rust 1.92, runs formatting, Clippy and the headless desktop tests (including AVIF and GnomeBG), and attaches a verified Ubuntu 26.04 `amd64` DEB to the workflow run. Tests that require a full GNOME Shell session still use the local harness above.
+
+To release, update the version in `Cargo.toml` and refresh `Cargo.lock` with `cargo update --workspace`. Update `debian/changelog` and `debian/daylight.1`, and add a release entry to `data/io.github.viniyuji.Daylight.metainfo.xml`. On the commit to release, push a matching `vMAJOR.MINOR.PATCH` tag, for example:
+
+```sh
+git tag -a v0.1.1 -m "Daylight 0.1.1"
+git push origin v0.1.1
+```
+
+The release workflow runs CI on the tagged commit and publishes its DEB with generated notes. It uses GitHub Actions' built-in token; no additional secrets are needed.
