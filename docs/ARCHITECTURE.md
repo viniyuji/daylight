@@ -29,6 +29,8 @@ Duplicating a collection copies its editable name, description, times and image 
 
 The JSON catalog has a `schema_version` and uses IDs and paths relative to the data root. Future formats require an explicit migration. An unreadable or unsupported catalog is not overwritten. New directories are private (`0700`), and sensitive files use `0600`. The library serializes mutations with a file lock. It writes temporary files on the same filesystem, uses `sync_all`, renames JSON atomically, and publishes immutable assets without overwriting existing files. It synchronizes the directory to complete the local commit. These guarantees require local storage that supports those operations.
 
+JSON metadata has a 32 MiB limit on reads and writes. Daylight checks the serialized file size before replacing the previous version, so an oversized save leaves the existing catalog readable.
+
 The first release does not collect orphaned files. It retains imported images and published revisions, including after collection deletion. Any future cleanup must check references in the library, the current GNOME configuration, the restore snapshot and pending operations. A lost thumbnail can be regenerated; a lost managed original cannot.
 
 ## Scheduling and GNOME XML
