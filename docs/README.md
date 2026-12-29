@@ -40,7 +40,9 @@ Daylight Live loops the same muted video on every monitor, including in Activiti
 
 The video stays in its original location. If a frame cannot be decoded, **Apply** leaves the current wallpaper alone. If the video later moves or becomes unreadable, the extracted frame remains available. Playback stops on lock and suspend. **Play in Power Saver** is on by default; turn it off, save and apply to use the still frame in Power Saver. **Remove Video** clears the reference without deleting the file or changing the collection type.
 
-The DEB installs the companion but does not enable it. If GNOME doesn't list the new extension or still runs the old one after an upgrade, log out and back in. For a source build, run `make install-live-extension` as your normal user before enabling it. Extracting a frame uses GJS and GStreamer; H.264 MP4 can use Ubuntu's `gstreamer1.0-libav`. Hardware decoding depends on the system's GStreamer plugins and drivers.
+The DEB installs the companion but does not enable it. If GNOME doesn't list the new extension or still runs the old one after an upgrade, log out and back in. For a source build, run `make install-live-extension` as your normal user before enabling it.
+
+Playback and still-frame extraction use GJS and GStreamer. On Ubuntu 26.04, the DEB recommends `gstreamer1.0-plugins-extra` for VA-API hardware decoding. GStreamer selects a hardware decoder automatically when the GPU and driver support the video format. The recommended `gstreamer1.0-libav` package provides a software fallback for formats such as H.264.
 
 On upgrade, an older collection with both a video and assigned images becomes two collections. The video keeps the original name and the image schedule gets an **(Images)** suffix. The upgrade itself does not change your desktop.
 
