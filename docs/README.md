@@ -36,7 +36,7 @@ Collections and imported images live in `~/.local/share/daylight`. Keep that dir
 
 ### Live video (GNOME Shell 50 on Wayland)
 
-Daylight Live loops the same muted video on every monitor, including in Activities. Each screen fills with its own centered crop of the full frame. Connecting a display adds it to the current loop; you don’t need to reapply the collection. When playback pauses or the extension is disabled, GNOME shows the still frame extracted on **Apply**.
+Daylight Live loops the same muted video on every monitor. Each desktop fills edge to edge with its own centered crop. In Activities, video previews follow the same rounded corners as image wallpapers. Connecting a display adds it to the current loop; you don’t need to reapply the collection. When playback pauses or the extension is disabled, GNOME shows the still frame extracted on **Apply**.
 
 The video stays in its original location. If a frame cannot be decoded, **Apply** leaves the current wallpaper alone. If the video later moves or becomes unreadable, the extracted frame remains available. Playback stops on lock and suspend. **Play in Power Saver** is on by default; turn it off, save and apply to use the still frame in Power Saver. **Remove Video** clears the reference without deleting the file or changing the collection type.
 

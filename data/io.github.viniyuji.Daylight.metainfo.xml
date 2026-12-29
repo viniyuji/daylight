@@ -30,6 +30,9 @@
     <binary>daylight</binary>
   </provides>
   <releases>
+    <release version="0.2.2" date="2026-12-29">
+      <description><p>Round live video previews in Activities to match GNOME image wallpapers.</p></description>
+    </release>
     <release version="0.2.1" date="2026-12-29">
       <description><p>Recommend the GStreamer VA-API plugin for hardware-accelerated video playback.</p></description>
     </release>

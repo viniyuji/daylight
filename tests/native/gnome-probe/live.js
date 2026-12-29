@@ -7,11 +7,13 @@ import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
 import Shell from 'gi://Shell';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import {checkWorkspaceCorners} from './corners.js';
 import {edgeFrames} from './edges.js';
 
 const IFACE = `<node><interface name="io.github.viniyuji.Daylight.Test">
     <method name="Sample"><arg direction="out" type="s"/></method>
     <method name="EdgeFrames"><arg direction="out" type="s"/></method>
+    <method name="CheckWorkspaceCorners"/>
     <method name="SetLockMode"><arg direction="in" type="b"/></method>
 </interface></node>`;
 
@@ -79,6 +81,16 @@ export class LiveProbe {
     async EdgeFramesAsync(_args, invocation) {
         try {
             invocation.return_value(new GLib.Variant('(s)', [JSON.stringify(await edgeFrames())]));
+        } catch (e) {
+            invocation.return_dbus_error('io.github.viniyuji.Daylight.Test.Error', String(e));
+        }
+    }
+
+    async CheckWorkspaceCornersAsync(_args, invocation) {
+        try {
+            const players = global.get_window_actors().filter(a => isPlayer(a.meta_window));
+            await checkWorkspaceCorners(players);
+            invocation.return_value(null);
         } catch (e) {
             invocation.return_dbus_error('io.github.viniyuji.Daylight.Test.Error', String(e));
         }

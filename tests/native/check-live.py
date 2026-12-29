@@ -212,6 +212,13 @@ def identity(state):
     return player["id"], player["pid"]
 
 
+def check_workspace_corners():
+    bus.call_sync("org.gnome.Shell", "/io/github/viniyuji/Daylight/Test",
+                  "io.github.viniyuji.Daylight.Test", "CheckWorkspaceCorners", None, GLib.VariantType.new("()"),
+                  Gio.DBusCallFlags.NONE, 10000, None)
+    print("Activities: video matches the native card inside and outside all four corners", flush=True)
+
+
 def change_topology(desktop):
     # The probe only hands out connectors belonging to separate virtual outputs
     # on this private Shell. gdctl applies temporarily; never use --persistent.
@@ -270,6 +277,7 @@ elif mode == "playing":
     start = time.monotonic()
     overview(True)
     observe(True, in_overview=True, player=player)
+    check_workspace_corners()
     overview(False)
 
     # For the short generated fixture (or a supplied clip of known duration),
