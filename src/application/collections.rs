@@ -1,11 +1,15 @@
 use crate::{
     Result,
-    domain::{Collection, Id},
+    domain::{Collection, CollectionKind, Id},
     storage::Store,
 };
 
 pub fn create(store: &Store) -> Result<Collection> {
-    store.insert_collection(Collection::new(Store::new_id()?))
+    create_with_kind(store, CollectionKind::Images)
+}
+
+pub fn create_with_kind(store: &Store, kind: CollectionKind) -> Result<Collection> {
+    store.insert_collection(Collection::new_with_kind(Store::new_id()?, kind))
 }
 
 pub fn duplicate(store: &Store, id: &Id) -> Result<Collection> {

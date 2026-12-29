@@ -65,3 +65,29 @@ GnomeBG, GI and Python are dependencies of the native tests, not the Daylight ex
 3. **Shared settings.** A policy can lock GSettings keys, the backend can fail, or another app can write between the last check and the update. Batch writes, re-read, snapshot and journal pending operations. If settings differ, do not restore over an external change. A present schema does not imply write access in the active graphical session.
 4. **Persistence, codecs and files.** The GNOME parser does not verify that image paths exist. Validate assets, keep paths stable on the host and publish new revisions. Measure large image imports and test truncated files, special names, orientation, full disks and inaccessible sources. Enabled loaders may limit AVIF compatibility; report decoding failures instead of accepting based on extension. Locking and atomic publication rely on local filesystem behavior and are not assumed for network home directories.
 5. **Distribution and isolation.** The first distribution is a native DEB for Ubuntu 26.04 LTS `amd64`. Do not assume compatibility with Ubuntu 24.04, other versions or desktop environments without testing their parsers, codecs and rendering. The [Wallpaper portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Wallpaper.html) provides a request to set an image or file, but no contract for XML with persistent filesystem references or for snapshotting and restoring both keys. A sandbox's [XDG directories](https://specifications.freedesktop.org/basedir-spec/latest/) may also differ from the host's. Flatpak and Snap are outside the first release scope.
+
+## Live wallpaper
+
+The static schedule still needs no companion. For video, GNOME Shell 50.1 loads non-XML URIs as images; neither the background keys nor the wallpaper portal offer continuous video playback. The packaged extension starts a GTK 4 `MediaFile` helper with Mutter's `Meta.WaylandClient`. GStreamer decodes in the helper, not the Shell process. Shell recognizes its own client, keeps the window out of input and task switching, and composites its surface on primary-monitor background actors, including Activities. These Shell hooks are version-specific; the extension declares GNOME 50 only.
+
+On Ubuntu 26.04.1 (`amdgpu`, Radeon 680M), two virtual monitors in a private Wayland session showed moving compositor pixels on the primary and the scheduled still on the secondary, with no editor or player in the task switcher. A 1920×1080/30 H.264 MP4 with AAC continued past its 37.3-second end. The same integration test checks file disappearance, external wallpaper changes, lock-session transitions, restore, and both power policies through a private power-profiles service. These are functional checks, not measurements of physical display timing, battery life or hardware decoding. The personal video is not a repository fixture; `make test-live` generates its own short VP8/WebM by default.
+
+## Separate image and video collections
+
+The collection type is chosen before opening the editor, not inferred from whether a draft currently has a file. Removing the video therefore keeps a video draft; duplicating either type copies only its own settings. The catalog migration preserves both halves of a previously mixed collection without activating either one.
+
+A video needs a native GNOME background for paused playback and secondary monitors. The chosen fallback is a frame from the video itself. On Apply, a short-lived headless GStreamer process prerolls the video without audio and encodes a JPEG. Daylight publishes the poster and video manifest together, then sets the GNOME URIs. The original video is neither copied nor modified. Unlike a slideshow, a poster needs no clock anchor and cannot drift when the time zone changes.
+
+## Live wallpaper on every monitor
+
+Shell no longer passes primary-monitor dimensions to the video helper. An older extension still loaded during a package upgrade can pass them; the helper ignores them. It supplies one uncropped frame at the video’s display aspect ratio, with a 1920-pixel long-edge budget for the shared surface. Each Shell background scales uniformly to fill its own bounds and clips the excess. This avoids cropping twice on mixed landscape and portrait layouts.
+
+For anamorphic video, GTK can report the encoded width and height instead of the display aspect. Apply has already corrected the pixel aspect in the poster, so the helper reads its JPEG dimensions without decoding another video. If there is no poster or the source is newer, the helper uses the paintable’s dimensions.
+
+All monitors share one player and clock, though each additional view still costs compositor work. Display layout changes do not change the applied manifest. The same saved collections, published posters, power preferences and restore snapshots remain usable.
+
+## Repaint the whole scaled frame
+
+On Mutter 50, [`ClutterClone`](https://gitlab.gnome.org/GNOME/mutter/-/blob/50.1/clutter/clutter/clutter-clone.c) scales its source to the clone’s allocation when painting, but reports the source’s unscaled paint volume. For a 1920×1080 video covering a 1920×1200 panel, the crop was correctly centered, but the normal redraw area missed roughly 106 pixels on the right and 120 at the bottom. A fresh screenshot can hide this because a full repaint has the correct geometry.
+
+Keep the clone’s allocation at source size and apply the cover scale as an actor transform. Clutter then transforms the paint volume along with the pixels. The monitor still clips its own centered crop; no extra player, per-frame callbacks, or forced desktop repaints are needed.

@@ -7,7 +7,7 @@ Build-Depends:
  debhelper-compat (= 13),
  libadwaita-1-dev (>= 1.5),
  libgdk-pixbuf-2.0-dev,
- libglib2.0-dev,
+ libglib2.0-dev (>= 2.70),
  libglib2.0-dev-bin,
  libgtk-4-dev (>= 4.10),
  pkg-config,
@@ -22,7 +22,16 @@ Depends:
  ${misc:Depends},
  ${shlibs:Depends},
  gsettings-desktop-schemas,
-Description: Scheduled dynamic wallpapers for GNOME
- Daylight lets you build wallpaper collections from your own images, preview
- the sequence, and set local times for dawn, day, dusk and night. GNOME
- continues playing the daily schedule after the editor closes.
+Recommends:
+ gir1.2-gtk-4.0,
+ gir1.2-gstreamer-1.0,
+ gjs,
+ gstreamer1.0-plugins-base,
+ gstreamer1.0-plugins-good,
+ gstreamer1.0-libav,
+Description: Scheduled image and live video wallpapers for GNOME
+ An image collection uses four images and local times for dawn, day, dusk
+ and night. A video collection needs only one local video. On GNOME Shell 50
+ Wayland the Daylight Live extension loops it silently on every monitor.
+ GNOME displays a still frame from the video when playback stops.
+ Both types continue to work after the editor closes.

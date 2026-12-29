@@ -49,7 +49,7 @@
               </object>
             </property>
             <property name="content">
-              <object class="AdwNavigationPage">
+              <object class="AdwNavigationPage" id="content_page">
                 <property name="title">Collection</property>
                 <property name="child">
                   <object class="AdwToolbarView">
@@ -109,8 +109,8 @@
                                 <property name="child">
                                   <object class="AdwStatusPage">
                                     <property name="icon-name">weather-clear-symbolic</property>
-                                    <property name="title">Make the desktop follow the day</property>
-                                    <property name="description">Build a collection with four images and choose when each one appears.</property>
+                                    <property name="title">Create your first collection</property>
+                                    <property name="description">Schedule four images throughout the day or choose one video for your desktop.</property>
                                     <property name="child">
                                       <object class="GtkButton" id="empty_new">
                                         <property name="label">New Collection</property>

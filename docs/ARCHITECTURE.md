@@ -15,9 +15,17 @@ The first release uses local times defined per collection. It does not import Ap
 - `storage`, `images` and `gnome`: filesystem, image decoding, XML generation and GSettings adapters. The generator takes a validated schedule and checked paths; it does not configure the desktop.
 - `ui`: GTK 4/libadwaita. The window shows the application state and invokes use cases. I/O, decoding and settings synchronization run off the UI thread; GTK widgets stay on the main context.
 
-A collection has an `id`, a nonempty name, a description, a revision, a transition duration and four fixed slots (`Dawn`, `Day`, `Dusk`, `Night`). Each slot has a start time and an optional image ID. Drafts may be incomplete; applying a collection requires all four images, distinct start times and available files. The same image can occupy more than one slot. The preview follows chronological order. Reordering images swaps their slot assignments without changing the times or phase names. The swap action is keyboard-accessible.
+A collection has an `id`, a nonempty name, a description, a revision and a media type chosen at creation. `images` has a transition duration and four fixed slots (`Dawn`, `Day`, `Dusk`, `Night`); `video` has one local video reference and a power preference. The types have separate editors and validation. Either type can be saved as an incomplete draft, including a video collection after its reference has been removed.
 
-Duplicating a collection copies its editable name, description, times and image references under a new ID. Images are immutable: replacing one in a collection does not affect its copy. Saving in the editor does not change an already applied revision.
+Applying an image collection requires all four images, distinct start times and available files. The same image can occupy more than one slot. The preview follows chronological order. Reordering images swaps their slot assignments without changing the times or phase names. Duplicating either kind copies its settings and references under a new ID. Saving never changes an already applied revision.
+
+### Video collections
+
+Applying a video collection decodes one frame of the local video with GStreamer, writes `poster.jpg` and snapshots `live_video` and `play_in_power_saver` in its manifest. GNOME receives the JPEG URI directly. No image import, slideshow XML, time calculation or schedule realignment is involved. If decoding fails, the staging directory is discarded before changing GNOME. The video is referenced in place and Daylight never copies or deletes it. After applying, GNOME can display the poster even if the video disappears.
+
+On GNOME Shell 50 Wayland, the optional extension reads only the manifest belonging to the generation selected by **both** URI keys. For a typed collection, only a `video` manifest selected through its `poster.jpg` starts a player. It also recognizes untagged, already-applied legacy XML generations until the user applies something new. The extension does not write wallpaper settings, read drafts or keep the editor running. One muted player supplies the full frame. Each monitor’s desktop and Activities backgrounds display a centered, clipped clone of the same surface. Adding or removing a monitor changes the views, not the decoder or its playback position, as long as a display remains. With no player, GNOME renders the underlying wallpaper. The editor uses GNOME Extensions’ D-Bus interface for discovery and explicit enablement.
+
+The applied manifest also snapshots `play_in_power_saver` (default `true`). When it is `false`, the extension follows GIO’s power-profile monitor and removes the video while Power Saver is active. Neither setting changes the system power profile. Lock and suspend always stop the player.
 
 `Restore & Delete` restores only the settings Daylight still owns, even if only the image fit remains. If restoration fails, the collection stays in the library. If all settings were changed externally, deletion clears the collection's activation record without writing to GNOME. Neither path removes files GNOME may still need.
 
@@ -27,7 +35,7 @@ Duplicating a collection copies its editable name, description, times and image 
 2. Detect the format from the contents, independent of the extension. Limit dimensions and pixel count, finish decoding with GdkPixbuf, and record the verified dimensions. Generate a proportional PNG thumbnail that respects image orientation and keep the original without recompression. JPEG, PNG and WebP are supported on the reference system, with AVIF available where the installed loader can decode it. The wallpaper uses a static frame; it does not play animations embedded in image files.
 3. Publish the original under a unique ID and an extension derived from its format, without overwriting existing files. Update the catalog only after the original is available. Generate or recover cached thumbnails from the managed originals. A failed import leaves the existing slot assignment intact, including when replacing an image. None of these operations need the source path after import.
 
-The JSON catalog has a `schema_version` and uses IDs and paths relative to the data root. Future formats require an explicit migration. An unreadable or unsupported catalog is not overwritten. New directories are private (`0700`), and sensitive files use `0600`. The library serializes mutations with a file lock. It writes temporary files on the same filesystem, uses `sync_all`, renames JSON atomically, and publishes immutable assets without overwriting existing files. It synchronizes the directory to complete the local commit. These guarantees require local storage that supports those operations.
+The version 2 JSON catalog tags each collection with `kind`. A version 1 collection without a video becomes an image collection. A version 1 video keeps the old ID and revision. If it also had assigned images, a separate image collection preserves the schedule, assignments and fades. Migration validates and atomically saves the new catalog under the library lock without changing the wallpaper, media files or restore snapshot. An unreadable or unsupported catalog is not overwritten. New directories are private (`0700`), and sensitive files use `0600`. Writes use a temporary file on the same filesystem, `sync_all`, atomic rename and directory synchronization.
 
 JSON metadata has a 32 MiB limit on reads and writes. Daylight checks the serialized file size before replacing the previous version, so an oversized save leaves the existing catalog readable.
 
@@ -44,7 +52,7 @@ For example, the test schedule `05:30`, `07:00`, `17:30` and `19:00` yields `540
 
 GNOME Shell 50.1 samples the slideshow at intervals that depend in part on the duration of the current static segment. To avoid delays of several minutes, the generator splits long stills into consecutive blocks using the same file. For `d > 63 s`, it reserves a tail of `1 + ceil(d/63)` seconds and repeats the rule on that tail only. The last block lasts at most 63 seconds, and each tail is longer than the preceding block's nominal polling interval. The property was checked for every duration in the cycle. Display latency still depends on the compositor and image loading.
 
-Each application publishes an immutable `wallpaper.xml` in a new directory. Its temporary file is written and validated before publication. Daylight updates GSettings only after publishing the XML and image manifest and checking that GIO recognizes the file as `application/xml`. It does not rewrite XML in use: a new URI preserves the previous configuration if the update fails and does not rely on GNOME invalidating its cache. The Appearance catalog (`<wallpapers>`) is a separate format and is not required when applying through GSettings.
+Applying an image collection publishes an immutable `wallpaper.xml` in a new directory. Daylight updates GSettings after publishing the XML and manifest and checking that GIO recognizes the XML as `application/xml`. Video generations instead publish `poster.jpg` and check for `image/jpeg`. Nothing rewrites a wallpaper in use. The Appearance catalog (`<wallpapers>`) is a separate format and is not required.
 
 ## Activation and restoration
 
@@ -95,8 +103,8 @@ $XDG_DATA_HOME/daylight/                  # default: ~/.local/share/daylight
 ├── library.lock                         # serializes local operations
 ├── assets/<asset-id>.<ext>
 └── generated/<generation-id>/
-    ├── wallpaper.xml
-    └── manifest.json                    # revision, anchor and asset IDs
+    ├── wallpaper.xml OR poster.jpg       # image schedule OR extracted video frame
+    └── manifest.json                    # revision and type-specific applied settings
 $XDG_STATE_HOME/daylight/session.json     # default: ~/.local/state/daylight; snapshot and journal
 $XDG_CACHE_HOME/daylight/thumbs/<asset-id>.png
                                          # default: ~/.cache/daylight; regenerable

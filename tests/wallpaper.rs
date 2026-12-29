@@ -5,9 +5,12 @@ use daylight::{
         ports::{Changes, Clock, Desktop, Key, Setting, Settings},
         wallpaper,
     },
-    domain::{Asset, Collection, Format, Phase, TimeOfDay},
+    domain::{
+        Asset, Collection, CollectionKind, Format, ImageSchedule, Media, Phase, TimeOfDay,
+        VideoSource,
+    },
     gnome::slideshow::{Anchor, validate},
-    storage::{Generation, Store},
+    storage::{Generation, PublishedMedia, Store},
 };
 use std::{
     cell::{Cell, RefCell},
@@ -112,8 +115,16 @@ impl Desktop for FakeDesktop {
         }
         Ok(())
     }
-    fn slideshow_uri(&self, path: &Path) -> Result<String> {
+    fn wallpaper_uri(&self, path: &Path) -> Result<String> {
         Ok(format!("file://{}", path.display()))
+    }
+    fn write_video_poster(&self, source: &Path, destination: &Path) -> Result<()> {
+        // A stand-in for a decoded frame. Actual decoding is covered by the native tests.
+        fs::write(destination, b"partial frame")?;
+        if fs::read(source)? != b"video fixture" {
+            return Err(Error::new("No video frame"));
+        }
+        Ok(fs::write(destination, b"poster fixture")?)
     }
     fn local_path(&self, value: &str) -> Option<PathBuf> {
         value.strip_prefix("file://").map(PathBuf::from)
@@ -144,6 +155,20 @@ impl Clock for FakeClock {
     }
 }
 
+fn images(scene: &mut Collection) -> &mut ImageSchedule {
+    let Media::Images(images) = &mut scene.media else {
+        panic!("expected image collection")
+    };
+    images
+}
+
+fn video(scene: &mut Collection) -> &mut VideoSource {
+    let Media::Video(video) = &mut scene.media else {
+        panic!("expected video collection")
+    };
+    video
+}
+
 fn setup() -> (tempfile::TempDir, Store, Collection, FakeDesktop, FakeClock) {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::new(
@@ -167,7 +192,7 @@ fn setup() -> (tempfile::TempDir, Store, Collection, FakeDesktop, FakeClock) {
             b"thumbnail fixture",
         )
         .unwrap();
-    for slot in &mut scene.slots {
+    for slot in &mut images(&mut scene).slots {
         slot.asset = Some(asset.id.clone());
     }
     let scene = collections::save(&store, scene).unwrap();
@@ -217,6 +242,146 @@ fn applying_a_then_b_restores_explicit_and_unset_values() {
             .active
             .is_none()
     );
+}
+
+#[test]
+fn video_uses_one_source_a_static_poster_and_no_clock_or_image_assets() {
+    struct NoClock;
+    impl Clock for NoClock {
+        fn anchor(&self, _: TimeOfDay) -> Result<(Anchor, i32)> {
+            panic!("no video anchor")
+        }
+        fn offset(&self) -> Result<i32> {
+            panic!("no video schedule")
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(
+        dir.path().join("data"),
+        dir.path().join("state"),
+        dir.path().join("cache"),
+    );
+    let desktop = FakeDesktop::new();
+    let before = desktop.read().unwrap();
+    let mut scene = collections::create_with_kind(&store, CollectionKind::Video).unwrap();
+    let apply_video = |scene: &Collection| {
+        wallpaper::apply(&store, &desktop, &NoClock, &scene.id, scene.revision, false)
+    };
+    assert!(
+        apply_video(&scene)
+            .unwrap_err()
+            .to_string()
+            .contains("Choose a video")
+    );
+    assert_eq!(desktop.writes.get(), 0);
+
+    let source = dir.path().join("only video #1.mp4");
+    fs::write(&source, b"video fixture").unwrap();
+    video(&mut scene).live_video = Some(source.clone());
+    video(&mut scene).play_in_power_saver = false;
+    let scene = collections::save(&store, scene).unwrap();
+    apply_video(&scene).unwrap();
+    let applied = desktop.read().unwrap();
+    assert_eq!(applied[&Key::PictureUri], applied[&Key::PictureUriDark]);
+    let poster = desktop
+        .local_path(&applied[&Key::PictureUri].effective)
+        .unwrap();
+    assert!(poster.ends_with("poster.jpg") && !poster.with_file_name("wallpaper.xml").exists());
+    assert_eq!(fs::read(&poster).unwrap(), b"poster fixture");
+    assert!(!store.asset_root().exists());
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(poster.with_file_name("manifest.json")).unwrap()).unwrap();
+    assert_eq!(manifest["kind"], "video");
+    assert_eq!(manifest["live_video"], source.to_str().unwrap());
+    assert_eq!(manifest["play_in_power_saver"], false);
+    for key in ["anchor", "assets", "offset_seconds", "slots"] {
+        assert!(manifest.get(key).is_none());
+    }
+    assert!(
+        !wallpaper::status(&store, &desktop, &NoClock)
+            .unwrap()
+            .needs_realign
+    );
+    assert!(wallpaper::realign(&store, &desktop, &NoClock, &scene.id, scene.revision).is_err());
+
+    // Saving a replacement never mutates the selected generation. An unsuccessful
+    // apply must leave the settings, restore chain and immutable poster as they were.
+    let mut edited = scene.clone();
+    let missing = dir.path().join("not here.mp4");
+    video(&mut edited).live_video = Some(missing.clone());
+    let edited = collections::save(&store, edited).unwrap();
+    for unreadable in [true, false] {
+        if !unreadable {
+            fs::write(&missing, b"undecodable").unwrap();
+        }
+        assert!(apply_video(&edited).is_err());
+        assert_eq!(desktop.writes.get(), 1);
+        assert_eq!(desktop.read().unwrap(), applied);
+        assert_eq!(fs::read(&poster).unwrap(), b"poster fixture");
+        assert_eq!(
+            poster
+                .parent()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .read_dir()
+                .unwrap()
+                .count(),
+            1
+        );
+        assert_eq!(
+            wallpaper::status(&store, &desktop, &NoClock)
+                .unwrap()
+                .active
+                .unwrap()
+                .revision,
+            scene.revision
+        );
+    }
+    wallpaper::restore(&store, &desktop, false).unwrap();
+    assert_eq!(desktop.read().unwrap(), before);
+    assert_eq!(fs::read(source).unwrap(), b"video fixture");
+}
+
+#[test]
+fn switching_between_collection_types_keeps_original_restore_snapshot() {
+    let (dir, store, stills, desktop, clock) = setup();
+    let before = desktop.read().unwrap();
+    let mut clip = collections::create_with_kind(&store, CollectionKind::Video).unwrap();
+    let source = dir.path().join("clip.webm");
+    fs::write(&source, b"video fixture").unwrap();
+    video(&mut clip).live_video = Some(source);
+    let clip = collections::save(&store, clip).unwrap();
+    for (scene, filename) in [
+        (&stills, "wallpaper.xml"),
+        (&clip, "poster.jpg"),
+        (&stills, "wallpaper.xml"),
+    ] {
+        apply(&store, &desktop, &clock, scene).unwrap();
+        let uri = &desktop.read().unwrap()[&Key::PictureUri].effective;
+        assert!(uri.ends_with(filename));
+        if scene.id == stills.id {
+            let manifest: serde_json::Value = serde_json::from_slice(
+                &fs::read(
+                    desktop
+                        .local_path(uri)
+                        .unwrap()
+                        .with_file_name("manifest.json"),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(manifest["kind"], "images");
+            assert!(
+                manifest.get("live_video").is_none()
+                    && manifest.get("play_in_power_saver").is_none()
+            );
+            assert_eq!(manifest["assets"].as_array().unwrap().len(), 4);
+        }
+    }
+    wallpaper::restore(&store, &desktop, false).unwrap();
+    assert_eq!(desktop.read().unwrap(), before);
 }
 
 #[test]
@@ -403,11 +568,14 @@ fn realign_keeps_the_applied_revision_after_saving_new_edits() {
     let old_manifest: Generation =
         serde_json::from_slice(&fs::read(old_xml_path.with_file_name("manifest.json")).unwrap())
             .unwrap();
+    let old_schedule = old_manifest.schedule().unwrap();
+    assert!(matches!(old_manifest.media, PublishedMedia::Images(_)));
     let mut edited = scene.clone();
     edited.name = "Edited collection".into();
-    edited.fade_seconds = 0;
-    edited.slot_mut(Phase::Dawn).start = "04:30".parse().unwrap();
-    edited.slot_mut(Phase::Dawn).asset = None;
+    let schedule = images(&mut edited);
+    schedule.fade_seconds = 0;
+    schedule.slot_mut(Phase::Dawn).start = "04:30".parse().unwrap();
+    schedule.slot_mut(Phase::Dawn).asset = None;
     let saved = collections::save(&store, edited).unwrap();
     assert!(saved.revision > initial.revision);
     clock.offset.set(-7200);
@@ -435,16 +603,17 @@ fn realign_keeps_the_applied_revision_after_saving_new_edits() {
         serde_json::from_slice(&fs::read(xml_path.with_file_name("manifest.json")).unwrap())
             .unwrap();
     assert_eq!(manifest.revision, initial.revision);
-    assert_eq!(manifest.assets, old_manifest.assets);
+    let schedule = manifest.schedule().unwrap();
+    assert_eq!(schedule.assets, old_schedule.assets);
     assert_eq!(
-        manifest.anchor,
+        schedule.anchor,
         Anchor {
             day: 29,
-            ..old_manifest.anchor
+            ..old_schedule.anchor
         }
     );
-    assert_eq!(manifest.offset_seconds, clock.offset.get());
-    let new_uri = Setting::explicit(desktop.slideshow_uri(&xml_path).unwrap());
+    assert_eq!(schedule.offset_seconds, clock.offset.get());
+    let new_uri = Setting::explicit(desktop.wallpaper_uri(&xml_path).unwrap());
     let current = desktop.read().unwrap();
     for key in Key::URIS {
         assert_eq!(current[&key], new_uri);
@@ -455,6 +624,73 @@ fn realign_keeps_the_applied_revision_after_saving_new_edits() {
     );
     wallpaper::restore(&store, &desktop, false).unwrap();
     assert_eq!(desktop.read().unwrap(), previous);
+}
+
+#[test]
+fn pre_video_generations_can_still_be_realigned_and_restored() {
+    let (_dir, store, scene, desktop, clock) = setup();
+    let before = desktop.read().unwrap();
+    apply(&store, &desktop, &clock, &scene).unwrap();
+    let manifest = || {
+        let current = desktop.read().unwrap();
+        desktop
+            .local_path(&current[&Key::PictureUri].effective)
+            .unwrap()
+            .with_file_name("manifest.json")
+    };
+    let path = manifest();
+    let mut legacy: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let fields = legacy.as_object_mut().unwrap();
+    fields.remove("kind");
+    fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+
+    clock.offset.set(-7200);
+    wallpaper::realign(&store, &desktop, &clock, &scene.id, scene.revision).unwrap();
+    assert_ne!(manifest(), path);
+    let new: Generation = serde_json::from_slice(&fs::read(manifest()).unwrap()).unwrap();
+    assert!(matches!(
+        new.media,
+        PublishedMedia::Legacy {
+            live_video: None,
+            play_in_power_saver: true,
+            ..
+        }
+    ));
+    wallpaper::restore(&store, &desktop, false).unwrap();
+    assert_eq!(desktop.read().unwrap(), before);
+}
+
+#[test]
+fn legacy_mixed_wallpaper_stays_intact_until_a_new_collection_is_applied() {
+    let (dir, store, scene, desktop, clock) = setup();
+    let before = desktop.read().unwrap();
+    apply(&store, &desktop, &clock, &scene).unwrap();
+    let manifest = || {
+        let current = desktop.read().unwrap();
+        desktop
+            .local_path(&current[&Key::PictureUri].effective)
+            .unwrap()
+            .with_file_name("manifest.json")
+    };
+    let path = manifest();
+    let missing_video = dir.path().join("no longer here.webm");
+    let mut legacy: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    legacy.as_object_mut().unwrap().remove("kind");
+    legacy["live_video"] = serde_json::json!(missing_video);
+    legacy["play_in_power_saver"] = false.into();
+    let bytes = serde_json::to_vec(&legacy).unwrap();
+    fs::write(&path, &bytes).unwrap();
+    clock.offset.set(0);
+    wallpaper::realign(&store, &desktop, &clock, &scene.id, scene.revision).unwrap();
+    let refreshed: serde_json::Value =
+        serde_json::from_slice(&fs::read(manifest()).unwrap()).unwrap();
+    assert!(refreshed.get("kind").is_none()); // Still an XML generation recognized by 0.2 playback.
+    for key in ["live_video", "play_in_power_saver", "assets", "revision"] {
+        assert_eq!(refreshed[key], legacy[key]);
+    }
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    wallpaper::restore(&store, &desktop, false).unwrap();
+    assert_eq!(desktop.read().unwrap(), before);
 }
 
 #[test]

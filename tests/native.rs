@@ -6,7 +6,7 @@ use daylight::{
         ports::{Desktop, Key},
         wallpaper,
     },
-    domain::{Collection, DAY_SECONDS, Format},
+    domain::{Collection, CollectionKind, DAY_SECONDS, Format, ImageSchedule, Media},
     gnome::{clock::LocalClock, settings::GnomeDesktop},
     images::{import_image, rebuild_thumbnail},
     storage::Store,
@@ -87,7 +87,7 @@ fn imports_all_four_formats_by_content_and_rebuilds_thumbnails_without_the_sourc
 
 fn populated(store: &Store, path: &Path) -> Collection {
     let mut collection = collections::create(store).unwrap();
-    for (slot, (name, ext)) in collection.slots.iter_mut().zip([
+    for (slot, (name, ext)) in images(&mut collection).slots.iter_mut().zip([
         ("dawn", "png"),
         ("day", "jpg"),
         ("dusk", "webp"),
@@ -103,6 +103,13 @@ fn populated(store: &Store, path: &Path) -> Collection {
         fs::remove_file(source).unwrap();
     }
     collections::save(store, collection).unwrap()
+}
+
+fn images(scene: &mut Collection) -> &mut ImageSchedule {
+    let Media::Images(images) = &mut scene.media else {
+        panic!("expected image collection")
+    };
+    images
 }
 
 fn verify_parser(xml: &Path, fade: u32) {
@@ -138,7 +145,7 @@ fn actual_gio_adapter_applies_two_uris_and_resets_the_original_backend_values() 
         .unwrap();
     let previous = desktop.read().unwrap();
     for fade in [60, 0] {
-        scene.fade_seconds = fade;
+        images(&mut scene).fade_seconds = fade;
         scene = collections::save(&store, scene).unwrap();
         wallpaper::apply(
             &store,
@@ -191,7 +198,7 @@ fn session_root() -> PathBuf {
 fn dconf_private_session() {
     let root = session_root();
     let store = store(&root);
-    let collection = populated(&store, &root);
+    let mut collection = populated(&store, &root);
     let desktop = GnomeDesktop::connect().unwrap();
     let before = desktop.read().unwrap();
     wallpaper::apply(
@@ -219,10 +226,223 @@ fn dconf_private_session() {
         &desktop
             .local_path(&current[&Key::PictureUri].effective)
             .unwrap(),
-        collection.fade_seconds,
+        images(&mut collection).fade_seconds,
     );
     wallpaper::restore(&store, &desktop, false).unwrap();
     assert_eq!(desktop.read().unwrap(), before);
+}
+
+// R and G encode source coordinates; B blinks even at a stationary sample.
+fn write_live_fixture(path: &Path, width: usize, height: usize, par: &str) {
+    use std::{io::Write, process::Stdio};
+    let pipeline = format!(
+        "fdsrc ! rawvideoparse format=rgb width={width} height={height} \
+         pixel-aspect-ratio={par} framerate=8/1 ! videoconvert ! video/x-raw,format=I420 \
+         ! vp8enc deadline=1 target-bitrate=4000000 ! webmmux ! fdsink fd=1"
+    );
+    let mut encoder = Command::new("gst-launch-1.0")
+        .arg("-q")
+        .args(pipeline.split_ascii_whitespace())
+        .stdin(Stdio::piped())
+        .stdout(fs::File::create(path).unwrap())
+        .spawn()
+        .unwrap();
+    let mut input = encoder.stdin.take().unwrap();
+    let phases = [32, 224].map(|blue| {
+        (0..height)
+            .flat_map(|y| {
+                (0..width).flat_map(move |x| {
+                    [
+                        (255 * x / (width - 1)) as u8,
+                        (255 * y / (height - 1)) as u8,
+                        blue,
+                    ]
+                })
+            })
+            .collect::<Vec<_>>()
+    });
+    for phase in phases.iter().cycle().take(12) {
+        input.write_all(phase).unwrap();
+    }
+    drop(input);
+    assert!(encoder.wait().unwrap().success());
+}
+
+fn run_live_session(mode: &str, test: &str) {
+    assert!(
+        Command::new("/usr/bin/python3")
+            .arg(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/native/session.py"
+            ))
+            .args([mode, "--"])
+            .arg(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", test, "--nocapture"])
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
+fn apply_video(store: &Store, desktop: &GnomeDesktop, source: &Path) -> Collection {
+    let mut scene = collections::create_with_kind(store, CollectionKind::Video).unwrap();
+    let Media::Video(video) = &mut scene.media else {
+        unreachable!()
+    };
+    video.live_video = Some(source.into());
+    let scene = collections::save(store, scene).unwrap();
+    wallpaper::apply(store, desktop, &LocalClock, &scene.id, scene.revision, true).unwrap();
+    scene
+}
+
+#[test]
+#[ignore = "starts a private GNOME Shell with offset 16:10 and 16:9 monitors; run make test-live"]
+fn live_framebuffer_edges_private_session() {
+    if std::env::var("DAYLIGHT_OBSERVE_LIVE_EDGES").as_deref() != Ok("1") {
+        run_live_session("--live-edges", "live_framebuffer_edges_private_session");
+        return;
+    }
+
+    let root = session_root();
+    let source = root.join("coordinate-blink.webm");
+    write_live_fixture(&source, 1920, 1080, "1/1");
+    let store = Store::from_xdg().unwrap();
+    let desktop = GnomeDesktop::connect().unwrap();
+    apply_video(&store, &desktop, &source);
+    assert!(
+        Command::new("/usr/bin/python3")
+            .args(["-c", include_str!("native/check-edge-updates.py")])
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
+#[test]
+#[ignore = "starts a private GNOME Shell 50 Wayland session; run make test-live"]
+fn live_wallpaper_private_session() {
+    use daylight::gnome::live::{ExtensionStatus, enable_extension, extension_status};
+
+    if std::env::var("DAYLIGHT_OBSERVE_LIVE").as_deref() != Ok("1") {
+        run_live_session("--live", "live_wallpaper_private_session");
+        return;
+    }
+
+    let root = session_root();
+    let (source, loop_seconds) = if let Some(video) = std::env::var_os("DAYLIGHT_TEST_VIDEO") {
+        let video =
+            fs::canonicalize(video).expect("DAYLIGHT_TEST_VIDEO must be a readable local file");
+        let path = root.join("video with spaces & #.mp4");
+        std::os::unix::fs::symlink(video, &path).unwrap();
+        (
+            path,
+            std::env::var("DAYLIGHT_TEST_LOOP_SECONDS").unwrap_or_else(|_| "0".into()),
+        )
+    } else {
+        let path = root.join("video with spaces & #.webm");
+        // 128×256 coded with 2:1 pixels displays as a square; neither
+        // monitor's crop can be obtained from the other monitor's crop.
+        write_live_fixture(&path, 128, 256, "2/1");
+        (path, "1.5".into())
+    };
+    assert!(source.is_file(), "Missing fixture: {}", source.display());
+    let check = |mode: &str| {
+        assert!(
+            Command::new("/usr/bin/python3")
+                .args(["-c", include_str!("native/check-live.py"), mode])
+                .arg(&source)
+                .arg(&loop_seconds)
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+
+    let store = Store::from_xdg().unwrap();
+    let desktop = GnomeDesktop::connect().unwrap();
+    let previous = root.join("previous.png");
+    fs::write(&previous, fixture("png")).unwrap();
+    let uri = gio::prelude::FileExt::uri(&gio::File::for_path(&previous)).to_string();
+    desktop
+        .commit(
+            &[
+                (Key::PictureUri, Some(uri.clone())),
+                (Key::PictureUriDark, Some(uri)),
+                (Key::PictureOptions, Some("zoom".into())),
+            ]
+            .into(),
+        )
+        .unwrap();
+    let before = desktop.read().unwrap();
+    check("original");
+    let scene = apply_video(&store, &desktop, &source);
+    assert!(store.library().unwrap().assets.is_empty());
+    let uri = &desktop.read().unwrap()[&Key::PictureUri].effective;
+    let poster = desktop.local_path(uri).unwrap();
+    assert!(poster.ends_with("poster.jpg") && !poster.with_file_name("wallpaper.xml").exists());
+    let decoded = gdk_pixbuf::Pixbuf::from_file(poster).unwrap();
+    assert!(decoded.width() > 0 && decoded.height() > 0);
+    if std::env::var_os("DAYLIGHT_TEST_VIDEO").is_none() {
+        assert_eq!((decoded.width(), decoded.height()), (256, 256));
+    }
+    check("baseline");
+    assert_eq!(extension_status().unwrap(), ExtensionStatus::Disabled);
+    enable_extension().unwrap();
+    check("playing");
+    assert_eq!(extension_status().unwrap(), ExtensionStatus::Enabled);
+
+    // Apply a real image collection while both monitors are playing. A single
+    // known image in all four slots makes this pixel check time-independent.
+    let mut still = collections::create(&store).unwrap();
+    let image = import_image(&store, &previous, &AtomicBool::new(false)).unwrap();
+    for slot in &mut images(&mut still).slots {
+        slot.asset = Some(image.id.clone());
+    }
+    let still = collections::save(&store, still).unwrap();
+    wallpaper::apply(
+        &store,
+        &desktop,
+        &LocalClock,
+        &still.id,
+        still.revision,
+        true,
+    )
+    .unwrap();
+    check("images");
+    wallpaper::apply(
+        &store,
+        &desktop,
+        &LocalClock,
+        &scene.id,
+        scene.revision,
+        true,
+    )
+    .unwrap();
+    let mut edited = scene;
+    let Media::Video(video) = &mut edited.media else {
+        unreachable!()
+    };
+    video.play_in_power_saver = false;
+    let saved = collections::save(&store, edited).unwrap();
+    check("motion"); // A saved preference is not an applied preference.
+    wallpaper::apply(
+        &store,
+        &desktop,
+        &LocalClock,
+        &saved.id,
+        saved.revision,
+        true,
+    )
+    .unwrap();
+    check("conserve");
+
+    wallpaper::restore(&store, &desktop, false).unwrap();
+    assert_eq!(desktop.read().unwrap(), before);
+    check("restored");
+    assert!(
+        source.is_file(),
+        "restoration must not remove the user's video"
+    );
 }
 
 #[test]
@@ -251,11 +471,11 @@ fn mutter_plays_daily_switch_with_and_without_fade() {
     let source = root.join("red.avif");
     fs::write(&source, fixture("avif")).unwrap();
     let red = import_image(&store, &source, &AtomicBool::new(false)).unwrap();
-    scene.slots[0].asset = Some(red.id.clone());
+    images(&mut scene).slots[0].asset = Some(red.id.clone());
     fs::remove_file(source).unwrap();
     let library = store.library().unwrap();
     let blue = library
-        .asset(scene.slots[1].asset.as_ref().unwrap())
+        .asset(images(&mut scene).slots[1].asset.as_ref().unwrap())
         .unwrap();
     let (red, blue) = (store.asset_path(&red), store.asset_path(blue));
     let trace = root.join("playback.jsonl");
@@ -281,11 +501,11 @@ fn mutter_plays_daily_switch_with_and_without_fade() {
         let now = (wall_time.hour() * 3600 + wall_time.minute() * 60 + wall_time.second()) as u32;
         let boundary = (now + 16).div_ceil(60) * 60;
         // A minute-aligned switch soon, with long static periods on both sides.
-        for (slot, offset) in scene.slots.iter_mut().zip([-240, 0, 180, 360]) {
+        for (slot, offset) in images(&mut scene).slots.iter_mut().zip([-240, 0, 180, 360]) {
             let minute = ((boundary as i32 + offset).rem_euclid(DAY_SECONDS as i32) / 60) as u16;
             slot.start = minute.try_into().unwrap();
         }
-        scene.fade_seconds = fade;
+        images(&mut scene).fade_seconds = fade;
         scene = collections::save(&store, scene).unwrap();
         let cursor = fs::metadata(&trace).unwrap().len() as usize;
         wallpaper::apply(

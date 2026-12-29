@@ -143,19 +143,28 @@ impl Desktop for GnomeDesktop {
         Ok(())
     }
 
-    fn slideshow_uri(&self, path: &Path) -> Result<String> {
+    fn wallpaper_uri(&self, path: &Path) -> Result<String> {
+        let mime = match path.file_name().and_then(|name| name.to_str()) {
+            Some("wallpaper.xml") => "application/xml",
+            Some("poster.jpg") => "image/jpeg",
+            _ => return Err(Error::new("Unexpected generated wallpaper filename")),
+        };
         let file = gio::File::for_path(path);
         let info = file.query_info(
             "standard::content-type",
             gio::FileQueryInfoFlags::NONE,
             gio::Cancellable::NONE,
         )?;
-        if info.content_type().as_deref() != Some("application/xml") {
-            return Err(Error::new(
-                "GNOME would not recognize the generated file as a slideshow",
-            ));
+        if info.content_type().as_deref() != Some(mime) {
+            return Err(Error::new(format!(
+                "GNOME would not recognize the generated wallpaper as {mime}"
+            )));
         }
         Ok(file.uri().into())
+    }
+
+    fn write_video_poster(&self, source: &Path, destination: &Path) -> Result<()> {
+        super::poster::write(source, destination)
     }
 
     fn local_path(&self, value: &str) -> Option<PathBuf> {

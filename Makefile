@@ -4,7 +4,7 @@ UBUNTU_BUILD_PACKAGES := build-essential pkg-config libgtk-4-dev libadwaita-1-de
 	libglib2.0-dev libglib2.0-dev-bin libgdk-pixbuf-2.0-dev gsettings-desktop-schemas
 
 .DEFAULT_GOAL := build
-.PHONY: build run check check-deps lint test test-core fmt fmt-check deb check-deb-deps clean
+.PHONY: build run check check-deps lint test test-core test-live install-live-extension fmt fmt-check deb check-deb-deps clean
 
 build run check lint test: check-deps
 
@@ -34,6 +34,19 @@ test:
 
 test-core:
 	$(CARGO) test --locked --no-default-features
+
+test-live: check-deps
+	/usr/bin/python3 tests/native/session.py -- gjs -m tests/native/verify-player.js
+	$(CARGO) test --locked --test native -- --ignored --exact live_wallpaper_private_session --nocapture
+	$(CARGO) test --locked --test native -- --ignored --exact live_framebuffer_edges_private_session --nocapture
+
+# Like the DEB, install the companion without enabling any Shell extension.
+install-live-extension:
+	@set -eu; \
+	uuid=daylight-live@viniyuji.github.io; \
+	dest="$${XDG_DATA_HOME:-$$HOME/.local/share}/gnome-shell/extensions/$$uuid"; \
+	install -d "$$dest"; \
+	install -m 0644 data/gnome-shell/extensions/$$uuid/*.js data/gnome-shell/extensions/$$uuid/metadata.json "$$dest"
 
 fmt:
 	$(CARGO) fmt --all

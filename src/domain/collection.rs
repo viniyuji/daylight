@@ -1,6 +1,6 @@
 use crate::{Error, Result};
-use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, fmt};
+use serde::{Deserialize, Deserializer, Serialize, de};
+use std::{collections::BTreeMap, fmt, path::PathBuf};
 
 use super::{Cycle, TimeOfDay};
 
@@ -92,6 +92,7 @@ impl Format {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Asset {
     pub id: Id,
     pub format: Format,
@@ -107,9 +108,16 @@ impl Asset {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Slot {
     pub start: TimeOfDay,
     pub asset: Option<Id>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CollectionKind {
+    Images,
+    Video,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -118,26 +126,72 @@ pub struct Collection {
     pub name: String,
     pub description: String,
     pub revision: u64,
-    pub fade_seconds: u32,
-    // The positions, not the wall-clock ordering, are Dawn, Day, Dusk, Night.
-    pub slots: [Slot; 4],
+    #[serde(flatten)]
+    pub media: Media,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Media {
+    Images(ImageSchedule),
+    Video(VideoSource),
 }
 
 impl Collection {
     pub fn new(id: Id) -> Self {
+        Self::new_with_kind(id, CollectionKind::Images)
+    }
+
+    pub fn new_with_kind(id: Id, kind: CollectionKind) -> Self {
         Self {
             id,
             name: "Untitled Collection".into(),
             description: String::new(),
             revision: 1,
-            fade_seconds: 60,
+            media: match kind {
+                CollectionKind::Images => Media::Images(ImageSchedule::default()),
+                CollectionKind::Video => Media::Video(VideoSource::default()),
+            },
+        }
+    }
+
+    pub fn kind(&self) -> CollectionKind {
+        match self.media {
+            Media::Images(_) => CollectionKind::Images,
+            Media::Video(_) => CollectionKind::Video,
+        }
+    }
+
+    /// Whether all required sources are assigned, independent of file availability.
+    pub fn is_complete(&self) -> bool {
+        match &self.media {
+            Media::Images(images) => images.slots.iter().all(|slot| slot.asset.is_some()),
+            Media::Video(video) => video.live_video.is_some(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImageSchedule {
+    // The positions, not the wall-clock ordering, are Dawn, Day, Dusk, Night.
+    pub slots: [Slot; 4],
+    pub fade_seconds: u32,
+}
+
+impl Default for ImageSchedule {
+    fn default() -> Self {
+        Self {
             slots: [6 * 60, 8 * 60, 18 * 60, 20 * 60].map(|minutes| Slot {
                 start: TimeOfDay::try_from(minutes).expect("constant default hour"),
                 asset: None,
             }),
+            fade_seconds: 60,
         }
     }
+}
 
+impl ImageSchedule {
     pub fn slot(&self, phase: Phase) -> &Slot {
         &self.slots[phase.index()]
     }
@@ -166,16 +220,86 @@ impl Collection {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VideoSource {
+    /// External local file, never copied or deleted by Daylight.
+    pub live_video: Option<PathBuf>,
+    pub play_in_power_saver: bool,
+}
+
+impl Default for VideoSource {
+    fn default() -> Self {
+        Self {
+            live_video: None,
+            play_in_power_saver: Self::default_play_in_power_saver(),
+        }
+    }
+}
+
+impl VideoSource {
+    pub(crate) const fn default_play_in_power_saver() -> bool {
+        true
+    }
+
+    pub(crate) fn check_video_reference(&self) -> Result<()> {
+        // A moved file must not make its collection unreadable or prevent relinking it.
+        if self.live_video.as_ref().is_some_and(|path| {
+            !path.is_absolute() || path.to_str().is_none_or(|name| name.contains('\0'))
+        }) {
+            return Err(Error::new(
+                "Choose a local video with an absolute UTF-8 path",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Library {
     pub schema_version: u32,
     pub collections: Vec<Collection>,
+    #[serde(deserialize_with = "deserialize_assets")]
     pub assets: BTreeMap<Id, Asset>,
+}
+
+// A normal map would silently discard an entry if an on-disk ID occurred twice.
+pub(crate) fn deserialize_assets<'de, D>(
+    deserializer: D,
+) -> std::result::Result<BTreeMap<Id, Asset>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    struct Assets;
+
+    impl<'de> de::Visitor<'de> for Assets {
+        type Value = BTreeMap<Id, Asset>;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("a map of unique image identifiers to assets")
+        }
+
+        fn visit_map<A: de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> std::result::Result<Self::Value, A::Error> {
+            let mut assets = BTreeMap::new();
+            while let Some((id, asset)) = map.next_entry()? {
+                if assets.insert(id, asset).is_some() {
+                    return Err(de::Error::custom("Duplicate image identifier"));
+                }
+            }
+            Ok(assets)
+        }
+    }
+
+    deserializer.deserialize_map(Assets)
 }
 
 impl Default for Library {
     fn default() -> Self {
         Self {
-            schema_version: 1,
+            schema_version: Self::SCHEMA_VERSION,
             collections: Vec::new(),
             assets: BTreeMap::new(),
         }
@@ -183,6 +307,8 @@ impl Default for Library {
 }
 
 impl Library {
+    pub(crate) const SCHEMA_VERSION: u32 = 2;
+
     pub fn collection(&self, id: &Id) -> Result<&Collection> {
         self.collections
             .iter()
@@ -194,5 +320,24 @@ impl Library {
         self.assets
             .get(id)
             .ok_or_else(|| Error::new("An image is missing from the library"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn image_completeness_requires_every_phase() {
+        let id = Id::try_from("0".repeat(32)).unwrap();
+        let mut collection = Collection::new(id.clone());
+        for phase in Phase::ALL {
+            assert!(!collection.is_complete());
+            let Media::Images(images) = &mut collection.media else {
+                panic!("Collection::new must create an image collection")
+            };
+            images.slot_mut(phase).asset = Some(id.clone());
+        }
+        assert!(collection.is_complete());
     }
 }

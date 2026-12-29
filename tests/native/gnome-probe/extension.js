@@ -2,6 +2,7 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
 import {Extension, InjectionManager} from 'resource:///org/gnome/shell/extensions/extension.js';
+import {LiveProbe} from './live.js';
 
 // Test-only observation of the compositor calls, after they have run.
 export default class PlaybackProbe extends Extension {
@@ -9,6 +10,11 @@ export default class PlaybackProbe extends Extension {
         const root = GLib.getenv('DAYLIGHT_PRIVATE_DCONF_ROOT');
         if (!root || GLib.get_user_data_dir() !== `${root}/data`)
             throw new Error('The playback probe only runs in the disposable test session');
+
+        if (GLib.getenv('DAYLIGHT_OBSERVE_LIVE') === '1')
+            this._live = new LiveProbe();
+        if (GLib.getenv('DAYLIGHT_OBSERVE_PLAYBACK') !== '1')
+            return;
 
         const trace = Gio.File.new_for_path(`${root}/playback.jsonl`);
         const owned = `${root}/managed data & #/assets/`;
@@ -48,6 +54,8 @@ export default class PlaybackProbe extends Extension {
     }
 
     disable() {
+        this._live?.destroy();
+        this._live = null;
         this._hooks?.clear();
         this._hooks = null;
     }

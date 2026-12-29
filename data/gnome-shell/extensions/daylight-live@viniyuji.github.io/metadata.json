@@ -1,0 +1,9 @@
+{
+  "uuid": "daylight-live@viniyuji.github.io",
+  "name": "Daylight Live Wallpaper",
+  "description": "Play one synchronized video wallpaper on every monitor. Each screen shows its own crop, with a still frame when playback stops.",
+  "shell-version": ["50"],
+  "session-modes": ["user"],
+  "url": "https://github.com/viniyuji/daylight",
+  "version": 4
+}

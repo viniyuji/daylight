@@ -1,6 +1,6 @@
 use crate::{
     Error, Result,
-    domain::Id,
+    domain::{Id, Media},
     storage::{Generation, Store},
 };
 use serde::{Deserialize, Serialize};
@@ -12,7 +12,8 @@ pub struct Active {
     pub collection: Id,
     pub revision: u64,
     pub generation: Id,
-    offset_seconds: i32,
+    // Older activations contain an integer here. Videos have no local-time anchor.
+    offset_seconds: Option<i32>,
     original: Settings,
     last: Settings,
 }
@@ -119,7 +120,10 @@ pub fn status(store: &Store, desktop: &dyn Desktop, clock: &dyn Clock) -> Result
         let active = session.active;
         let external_change = active.as_ref().is_some_and(|a| !a.intact(&now));
         let hidden = now[&Key::PictureOptions].effective == "none";
-        let offset = clock.offset()?;
+        let needs_realign = match active.as_ref().and_then(|a| a.offset_seconds) {
+            Some(offset) if !external_change => offset != clock.offset()?,
+            _ => false,
+        };
         let unavailable = if Key::URIS.iter().any(|key| !desktop.writable(*key)) {
             Some("The GNOME wallpaper settings are locked".into())
         } else if hidden && !desktop.writable(Key::PictureOptions) {
@@ -129,8 +133,7 @@ pub fn status(store: &Store, desktop: &dyn Desktop, clock: &dyn Clock) -> Result
         };
         Ok(Status {
             restorable: active.as_ref().is_some_and(|a| a.owns_any(&now)),
-            needs_realign: !external_change
-                && active.as_ref().is_some_and(|a| a.offset_seconds != offset),
+            needs_realign,
             active,
             external_change,
             interrupted: session.interrupted,
@@ -187,8 +190,18 @@ pub fn apply(
             ensure_writable(desktop, key)?;
         }
 
-        let (anchor, offset) = clock.anchor(collection.cycle()?.periods()[0].start)?;
-        let generation = store.stage_generation(collection, anchor, offset)?;
+        let generation = match &collection.media {
+            Media::Images(images) => {
+                let cycle = images.cycle()?;
+                let stamp = clock.anchor(cycle.periods()[0].start)?;
+                store.stage_images(collection, images, &library, &cycle, stamp)?
+            }
+            Media::Video(video) => {
+                store.stage_video(collection, video, |source, destination| {
+                    desktop.write_video_poster(source, destination)
+                })?
+            }
+        };
         activate_generation(store, desktop, &mut session, now, generation, hidden)
     })
 }
@@ -216,15 +229,18 @@ pub fn realign(
         }
 
         let generation = store.read_generation(&active.generation)?;
+        let schedule = generation
+            .schedule()
+            .ok_or_else(|| Error::new("A video collection has no schedule to realign"))?;
         if generation.collection != active.collection
             || generation.revision != active.revision
-            || generation.offset_seconds != active.offset_seconds
+            || Some(schedule.offset_seconds) != active.offset_seconds
         {
             return Err(Error::new(
                 "The applied wallpaper manifest does not match the activation",
             ));
         }
-        let (anchor, offset) = clock.anchor(generation.anchor.time_of_day()?)?;
+        let (anchor, offset) = clock.anchor(schedule.anchor.time_of_day()?)?;
         let generation = store.stage_realigned_generation(generation, anchor, offset)?;
         activate_generation(store, desktop, &mut session, now, generation, false)
     })
@@ -238,7 +254,7 @@ fn activate_generation(
     generation: Generation,
     set_zoom: bool,
 ) -> Result<()> {
-    let uri = desktop.slideshow_uri(&store.generation_path(&generation.id))?;
+    let uri = desktop.wallpaper_uri(&store.wallpaper_path(&generation))?;
     let mut changes = Changes::from_iter(Key::URIS.map(|key| (key, Some(uri.clone()))));
     if set_zoom {
         changes.insert(Key::PictureOptions, Some("zoom".into()));
@@ -253,11 +269,12 @@ fn activate_generation(
             Setting::explicit(value.clone().expect("activation writes explicit values")),
         );
     }
+    let offset_seconds = generation.schedule().map(|s| s.offset_seconds);
     let next = Active {
         collection: generation.collection,
         revision: generation.revision,
         generation: generation.id,
-        offset_seconds: generation.offset_seconds,
+        offset_seconds,
         original,
         last,
     };

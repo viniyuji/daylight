@@ -1,6 +1,6 @@
 # Daylight
 
-Daylight is a GNOME app for wallpapers that follow the time of day. A collection has one image each for Dawn, Day, Dusk and Night. GNOME keeps playing the schedule after you close the app.
+Daylight sets scheduled image wallpapers or looping video wallpapers on GNOME. Choose the collection type when you create it. Both work after you close the editor.
 
 ![Daylight editing the Tahoe collection](../data/screenshot.png)
 
@@ -23,14 +23,26 @@ make run
 
 ## Use
 
-1. Create a collection and import images for the four periods.
-2. Set each start time (`HH:MM`) and, if you want, a crossfade.
-3. **Save**, then **Apply**. Saving does not change the wallpaper already playing.
-4. **Restore Previous Wallpaper** undoes Daylight's changes. Do that before uninstalling if you want the old wallpaper back.
+Choose **New Collection**, then:
+
+- **Image Collection**: assign four images, one each for Dawn, Day, Dusk and Night. The default times and fades are ready to use; adjust them if you like. No video or extension is needed.
+- **Video Collection**: use **Choose Live Video…** to select one local video. No images, times or fades are needed. Enable **Daylight Live** for motion on GNOME Shell 50 Wayland.
+
+**Save**, then **Apply** to use the selected collection on every monitor. Browsing and saving do not change the wallpaper. **Restore Previous Wallpaper** undoes Daylight’s changes; use it before uninstalling if you want the old wallpaper back.
 
 JPEG, PNG and WebP work on Ubuntu 26.04. Static AVIF works when the system loaders can decode it.
 
-Collections and images live in `~/.local/share/daylight`. Keep that directory while a Daylight wallpaper is active. After a time-zone or daylight-saving change, use **Realign Schedule**.
+Collections and imported images live in `~/.local/share/daylight`. Keep that directory while a Daylight wallpaper is active. After a time-zone or daylight-saving change, **Realign Schedule** applies only to image schedules.
+
+### Live video (GNOME Shell 50 on Wayland)
+
+Daylight Live loops the same muted video on every monitor, including in Activities. Each screen fills with its own centered crop of the full frame. Connecting a display adds it to the current loop; you don’t need to reapply the collection. When playback pauses or the extension is disabled, GNOME shows the still frame extracted on **Apply**.
+
+The video stays in its original location. If a frame cannot be decoded, **Apply** leaves the current wallpaper alone. If the video later moves or becomes unreadable, the extracted frame remains available. Playback stops on lock and suspend. **Play in Power Saver** is on by default; turn it off, save and apply to use the still frame in Power Saver. **Remove Video** clears the reference without deleting the file or changing the collection type.
+
+The DEB installs the companion but does not enable it. If GNOME doesn't list the new extension or still runs the old one after an upgrade, log out and back in. For a source build, run `make install-live-extension` as your normal user before enabling it. Extracting a frame uses GJS and GStreamer; H.264 MP4 can use Ubuntu's `gstreamer1.0-libav`. Hardware decoding depends on the system's GStreamer plugins and drivers.
+
+On upgrade, an older collection with both a video and assigned images becomes two collections. The video keeps the original name and the image schedule gets an **(Images)** suffix. The upgrade itself does not change your desktop.
 
 ## Development
 
@@ -39,5 +51,9 @@ make check
 make lint
 make test
 ```
+
+`make test-live` checks video playback on landscape and portrait monitors in a disposable GNOME Wayland session, including Activities, looping, display changes, fallback and restoration. A second layout pairs a 1920×1200 panel with an offset 1920×1080 display. It samples the center, bottom and right edges from the same composited frame to catch stale strips that a fresh screenshot could hide.
+
+The test needs GNOME Shell 50, Mutter’s `gdctl`, GJS, GStreamer tools with the base/good plugins, Python GI and a working headless Mutter backend. It generates a short WebM by default. To use your own clip, set `DAYLIGHT_TEST_VIDEO=/absolute/path/to/clip.mp4`; optionally set `DAYLIGHT_TEST_LOOP_SECONDS` to its duration. Neither the source video nor the signed-in desktop is modified.
 
 Design notes are in [ARCHITECTURE.md](ARCHITECTURE.md). To publish a release, bump the version and push a matching `vMAJOR.MINOR.PATCH` tag.

@@ -1,5 +1,6 @@
 mod assets;
 mod atomic;
+mod generation;
 mod library;
 mod session;
 
@@ -12,7 +13,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub use assets::Generation;
+pub use generation::{Generation, PublishedMedia, PublishedSchedule};
 
 #[derive(Clone, Debug)]
 pub struct Store {

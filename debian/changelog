@@ -1,3 +1,13 @@
+daylight (0.2.0) resolute; urgency=medium
+
+  * Add image and video collections. A video collection uses one local
+    file; Daylight Live loops it on every monitor and GNOME shows a still
+    frame when playback stops.
+  * Keep the full scaled frame painted, including the bottom and right
+    edges of a 16:10 display.
+
+ -- Vinícius Yuji <111237473+viniyuji@users.noreply.github.com>  Tue, 29 Dec 2026 12:18:00 -0300
+
 daylight (0.1.1) resolute; urgency=medium
 
   * Preserve the existing catalog when a save would exceed 32 MiB.

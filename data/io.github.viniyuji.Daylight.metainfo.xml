@@ -4,15 +4,20 @@
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>GPL-3.0-only</project_license>
   <name>Daylight</name>
-  <summary>Schedule dynamic wallpapers for GNOME</summary>
+  <summary>Create scheduled image or live video wallpapers for GNOME</summary>
   <description>
     <p>
-      Build wallpaper collections from your own images, preview the sequence,
-      and set local times for dawn, day, dusk and night.
+      Choose an image collection to assign four images to dawn, day, dusk
+      and night, or choose a video collection to use one local video.
     </p>
     <p>
       GNOME plays the daily schedule and optional crossfades even after Daylight
       closes. You can restore your previous wallpaper from within the app.
+    </p>
+    <p>
+      On GNOME 50 Wayland, the Daylight Live extension loops a video silently
+      on every monitor. Each screen shows its own crop of the same frame.
+      A still frame from the video appears when playback stops.
     </p>
   </description>
   <developer id="io.github.viniyuji">
@@ -25,6 +30,15 @@
     <binary>daylight</binary>
   </provides>
   <releases>
+    <release version="0.2.0" date="2026-12-29">
+      <description>
+        <p>
+          Add image and video collections. A video collection uses one local
+          file. Daylight Live loops it on every monitor, and GNOME shows a
+          still frame when playback stops.
+        </p>
+      </description>
+    </release>
     <release version="0.1.1" date="2026-12-28"/>
     <release version="0.1.0" date="2026-12-28"/>
   </releases>

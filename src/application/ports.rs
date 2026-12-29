@@ -50,7 +50,9 @@ pub trait Desktop {
     fn writable(&self, key: Key) -> bool;
     fn default_value(&self, key: Key) -> Result<String>;
     fn commit(&self, changes: &Changes) -> Result<()>;
-    fn slideshow_uri(&self, path: &Path) -> Result<String>;
+    fn wallpaper_uri(&self, path: &Path) -> Result<String>;
+    /// Decode one frame without playing audio or opening a window. Only used for video.
+    fn write_video_poster(&self, source: &Path, destination: &Path) -> Result<()>;
     fn local_path(&self, value: &str) -> Option<PathBuf>;
 }
 

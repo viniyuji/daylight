@@ -5,9 +5,10 @@ use daylight::{
         collections,
         wallpaper::{self, Status},
     },
-    domain::{Collection, Id, Library, Phase},
+    domain::{Collection, CollectionKind, Id, ImageSchedule, Library, Media, Phase},
     gnome::{
         clock::{LocalClock, seconds_now},
+        live,
         settings::{self, GnomeDesktop},
     },
     images::{import_image, rebuild_thumbnail},
@@ -24,7 +25,10 @@ use std::{
     },
 };
 
-use super::editor::{Command, Editor, object};
+use super::{
+    editor::{Command, Editor, object},
+    live_video,
+};
 
 const ROOT: &str = "/io/github/viniyuji/Daylight/ui/window.ui";
 
@@ -57,6 +61,7 @@ pub fn open(app: &adw::Application) {
         pages,
         editor,
         split: object(&b, "split"),
+        content_page: object(&b, "content_page"),
         list: object(&b, "collections"),
         save: object(&b, "save"),
         apply: object(&b, "apply"),
@@ -73,6 +78,8 @@ pub fn open(app: &adw::Application) {
         selecting: Cell::new(false),
         checking: Cell::new(false),
         check_again: Cell::new(false),
+        checking_video: Cell::new(false),
+        check_video_again: Cell::new(false),
         now: Cell::new(true),
         setting_preview: Cell::new(false),
         cancelled: RefCell::new(None),
@@ -91,6 +98,16 @@ struct Model {
     draft: Option<Collection>,
     status: Option<Status>,
     status_error: Option<String>,
+    unreadable_video: Option<PathBuf>,
+}
+
+impl Model {
+    fn source_unavailable(&self, draft: &Collection) -> bool {
+        let Some(unreadable) = &self.unreadable_video else {
+            return false;
+        };
+        matches!(&draft.media, Media::Video(video) if video.live_video.as_ref() == Some(unreadable))
+    }
 }
 
 struct Window {
@@ -99,6 +116,7 @@ struct Window {
     pages: gtk::Stack,
     editor: Editor,
     split: adw::NavigationSplitView,
+    content_page: adw::NavigationPage,
     list: gtk::ListBox,
     save: gtk::Button,
     apply: gtk::Button,
@@ -115,6 +133,8 @@ struct Window {
     selecting: Cell<bool>,
     checking: Cell<bool>,
     check_again: Cell<bool>,
+    checking_video: Cell<bool>,
+    check_video_again: Cell<bool>,
     now: Cell<bool>,
     setting_preview: Cell<bool>,
     cancelled: RefCell<Option<Arc<AtomicBool>>>,
@@ -230,6 +250,7 @@ impl Window {
                 && let Some(ui) = weak.upgrade()
             {
                 ui.check_wallpaper();
+                ui.check_live_video();
             }
         });
         let weak = Rc::downgrade(self);
@@ -368,6 +389,7 @@ impl Window {
             .or_else(|| library.collections.first().map(|c| c.id.clone()));
         self.model.borrow_mut().library = library;
         self.populated.set(true);
+        self.repaint_list();
         self.show(selected);
     }
 
@@ -376,16 +398,19 @@ impl Window {
         self.model.borrow_mut().draft = draft.clone();
         self.loading.set(true);
         if let Some(draft) = draft {
+            self.content_page.set_title(kind_label(draft.kind()));
             self.editor.load(&draft);
             self.pages.set_visible_child_name("editor");
             self.now.set(true);
             self.update_preview_time();
         } else {
+            self.content_page.set_title("Collection");
             self.pages.set_visible_child_name("empty");
         }
         self.loading.set(false);
-        self.repaint_list();
+        self.sync_list_selection();
         self.repaint_editor();
+        self.check_live_video();
         self.rebuild_thumbnails();
         self.repaint_actions();
     }
@@ -398,12 +423,16 @@ impl Window {
             .map(|draft| draft.id.clone())
     }
 
+    fn selected_kind(&self) -> Option<CollectionKind> {
+        self.model.borrow().draft.as_ref().map(Collection::kind)
+    }
+
     fn select(self: &Rc<Self>, id: Id) {
         if self.selected().as_ref() == Some(&id) {
             return;
         }
         if self.dirty() {
-            self.repaint_list();
+            self.sync_list_selection();
         }
         self.discard(move |ui| {
             ui.show(Some(id));
@@ -426,15 +455,27 @@ impl Window {
                 .build();
             row.set_subtitle(collection_status(collection, model.status.as_ref()));
             self.list.append(&row);
-            if model
-                .draft
-                .as_ref()
-                .is_some_and(|draft| draft.id == collection.id)
-            {
-                self.list.select_row(Some(&row));
-            }
         }
         self.selecting.set(false);
+    }
+
+    fn sync_list_selection(&self) {
+        // GTK still uses the selected row after emitting row-selected, including
+        // for accessibility actions. Browsing must not destroy or replace it.
+        let model = self.model.borrow();
+        let row = model.draft.as_ref().and_then(|draft| {
+            let index = model
+                .library
+                .collections
+                .iter()
+                .position(|c| c.id == draft.id)?;
+            self.list.row_at_index(index as i32)
+        });
+        if self.list.selected_row() != row {
+            self.selecting.set(true);
+            self.list.select_row(row.as_ref());
+            self.selecting.set(false);
+        }
     }
 
     fn update_collection_status(&self) {
@@ -468,18 +509,37 @@ impl Window {
         let complete = valid
             .as_ref()
             .and_then(|v| v.as_ref().ok())
-            .is_some_and(|draft| draft.slots.iter().all(|slot| slot.asset.is_some()));
+            .is_some_and(Collection::is_complete);
+        let source_unavailable = model
+            .draft
+            .as_ref()
+            .is_some_and(|draft| model.source_unavailable(draft));
         let can_apply = model
             .status
             .as_ref()
             .is_some_and(|status| status.unavailable.is_none());
         self.apply
-            .set_sensitive(!busy && !dirty && complete && can_apply);
-        self.apply.set_tooltip_text(match (dirty, complete) {
-            (true, _) => Some("Save changes before applying"),
-            (_, false) => Some("Choose an image for every period"),
-            _ => Some("Apply this collection to the GNOME desktop"),
-        });
+            .set_sensitive(!busy && !dirty && complete && !source_unavailable && can_apply);
+        let hint = match model.draft.as_ref().map(Collection::kind) {
+            None => "Create a collection to apply it",
+            _ if valid.as_ref().is_some_and(Result::is_err) => {
+                "Correct the collection details before applying"
+            }
+            Some(CollectionKind::Images) if !complete => {
+                "Choose an image for every period before applying"
+            }
+            Some(CollectionKind::Video) if !complete => "Choose a video before applying",
+            Some(CollectionKind::Video) if source_unavailable => {
+                "Choose a readable video before applying"
+            }
+            _ if dirty => "Save changes before applying",
+            _ if !can_apply => "GNOME wallpaper settings are not available",
+            Some(CollectionKind::Images) => "Apply this image schedule to all monitors",
+            Some(CollectionKind::Video) => {
+                "Apply this video to all monitors. Playback requires the Daylight Live extension."
+            }
+        };
+        self.apply.set_tooltip_text(Some(hint));
         self.enable_action("new", !busy && self.populated.get());
         self.enable_action(
             "save",
@@ -530,18 +590,13 @@ impl Window {
     fn repaint_editor(&self) {
         let model = self.model.borrow();
         if let Some(draft) = &model.draft {
-            self.editor
-                .refresh_slots(draft, &model.library, &self.store);
-            let parsed = self.editor.read(draft);
-            self.editor
-                .show_validation(parsed.as_ref().err().map(ToString::to_string).as_deref());
-            self.editor
-                .render_preview(parsed.as_ref().ok(), &self.store);
+            self.editor.refresh(draft, &model.library, &self.store);
         }
     }
 
     fn update_preview_time(&self) {
         if self.now.get()
+            && self.selected_kind() == Some(CollectionKind::Images)
             && let Ok(seconds) = seconds_now()
         {
             self.setting_preview.set(true);
@@ -552,11 +607,17 @@ impl Window {
 
     fn rebuild_thumbnails(self: &Rc<Self>) {
         let model = self.model.borrow();
+        let Some(Collection {
+            media: Media::Images(schedule),
+            ..
+        }) = &model.draft
+        else {
+            return;
+        };
         let mut attempted = self.attempted_thumbnails.borrow_mut();
-        let assets: Vec<_> = model
-            .draft
+        let assets: Vec<_> = schedule
+            .slots
             .iter()
-            .flat_map(|c| c.slots.iter())
             .filter_map(|s| s.asset.as_ref())
             .filter_map(|id| model.library.assets.get(id))
             .filter(|asset| {
@@ -584,14 +645,22 @@ impl Window {
     }
 
     fn editor_command(self: &Rc<Self>, command: Command) {
-        if self.loading.get() {
+        if self.loading.get()
+            || self.busy.get()
+            || !self
+                .selected_kind()
+                .is_some_and(|kind| command.applies_to(kind))
+        {
             return;
         }
         match command {
-            Command::Changed => {
+            Command::Changed(_) => {
                 self.repaint_editor();
                 self.repaint_actions();
             }
+            Command::ChooseVideo => self.choose_video(),
+            Command::RemoveVideo => self.set_video(None),
+            Command::EnableExtension => self.enable_extension(),
             Command::PreviewAt => {
                 if !self.setting_preview.get() {
                     self.now.set(false);
@@ -605,33 +674,66 @@ impl Window {
             }
             Command::Import(phase) => self.pick_files(phase),
             Command::UseImage(phase) => self.pick_asset(phase),
-            Command::Remove(phase) => self.edit_images(|draft| draft.slot_mut(phase).asset = None),
-            Command::Swap(a, b) => self.edit_images(|draft| draft.swap_images(a, b)),
+            Command::Remove(phase) => {
+                self.edit_images(|schedule| schedule.slot_mut(phase).asset = None)
+            }
+            Command::Swap(a, b) => self.edit_images(|schedule| schedule.swap_images(a, b)),
         }
     }
 
-    fn edit_images(&self, change: impl FnOnce(&mut Collection)) {
+    fn edit_images(&self, change: impl FnOnce(&mut ImageSchedule)) {
         if self.busy.get() {
             return;
         }
-        if let Some(draft) = &mut self.model.borrow_mut().draft {
-            change(draft);
+        if let Some(Collection {
+            media: Media::Images(schedule),
+            ..
+        }) = &mut self.model.borrow_mut().draft
+        {
+            change(schedule);
+        } else {
+            return;
         }
         self.repaint_editor();
         self.repaint_actions();
     }
 
     fn new_collection(self: &Rc<Self>) {
-        self.discard(|ui| {
-            ui.run(
-                "Creating collection…",
-                |store| {
-                    let id = collections::create(&store)?.id;
-                    Ok((store.library()?, id))
-                },
-                |ui, result| ui.collection_saved(result),
-            )
+        if self.window.visible_dialog().is_some() {
+            return;
+        }
+        let dialog = adw::AlertDialog::new(
+            Some("New Collection"),
+            Some(
+                "Schedule four images throughout the day, or play one local video with the Daylight Live extension. The collection type can’t be changed later.",
+            ),
+        );
+        dialog.add_response("cancel", "Cancel");
+        dialog.add_response("images", kind_label(CollectionKind::Images));
+        dialog.add_response("video", kind_label(CollectionKind::Video));
+        dialog.set_default_response(Some("cancel"));
+        dialog.set_close_response("cancel");
+        let weak = Rc::downgrade(self);
+        dialog.connect_response(None, move |_, response| {
+            let kind = match response {
+                "images" => CollectionKind::Images,
+                "video" => CollectionKind::Video,
+                _ => return,
+            };
+            if let Some(ui) = weak.upgrade() {
+                ui.discard(move |ui| {
+                    ui.run(
+                        "Creating collection…",
+                        move |store| {
+                            let id = collections::create_with_kind(&store, kind)?.id;
+                            Ok((store.library()?, id))
+                        },
+                        |ui, result| ui.collection_saved(result),
+                    )
+                });
+            }
         });
+        dialog.present(Some(&self.window));
     }
 
     fn duplicate(self: &Rc<Self>) {
@@ -684,15 +786,29 @@ impl Window {
     }
 
     fn apply(self: &Rc<Self>) {
-        if self.dirty() {
+        if self.busy.get() || self.dirty() {
             return;
         }
         let model = self.model.borrow();
-        let Some(draft) = &model.draft else {
+        let Some(draft) = model.draft.as_ref().filter(|draft| draft.is_complete()) else {
             return;
         };
+        if model.source_unavailable(draft) {
+            return;
+        }
         let (id, revision) = (draft.id.clone(), draft.revision);
-        let hidden = model.status.as_ref().is_some_and(|status| status.hidden);
+        let Some(status) = model
+            .status
+            .as_ref()
+            .filter(|status| status.unavailable.is_none())
+        else {
+            return;
+        };
+        let hidden = status.hidden;
+        let success = match draft.kind() {
+            CollectionKind::Images => "Image schedule applied",
+            CollectionKind::Video => "Video collection applied · playback requires Daylight Live",
+        };
         drop(model);
         let apply = move |ui: &Rc<Self>| {
             ui.run(
@@ -707,12 +823,9 @@ impl Window {
                         hidden,
                     )
                 },
-                |ui, result| {
-                    ui.finish_wallpaper(
-                        result,
-                        "Wallpaper applied",
-                        "Could not apply the wallpaper",
-                    )
+                move |ui, result| {
+                    ui.finish_wallpaper(result, success, "Could not apply the wallpaper");
+                    ui.check_live_video();
                 },
             );
         };
@@ -841,10 +954,119 @@ impl Window {
         }
     }
 
-    fn pick_files(self: &Rc<Self>, phase: Option<Phase>) {
-        if self.busy.get() || self.selected().is_none() {
+    fn choose_video(self: &Rc<Self>) {
+        let Some(id) = self.selected().filter(|_| !self.busy.get()) else {
+            return;
+        };
+        let weak = Rc::downgrade(self);
+        live_video::chooser().open(Some(&self.window), gio::Cancellable::NONE, move |result| {
+            let Some(ui) = weak.upgrade() else { return };
+            if ui.selected().as_ref() != Some(&id) || ui.busy.get() {
+                return;
+            }
+            let path = match result {
+                Ok(file) => live_video::local_path(&file),
+                // A portal chooser doesn't always take activation away from the window.
+                Err(error) if dialog_cancelled(&error) => return ui.check_live_video(),
+                Err(error) => Err(error.into()),
+            };
+            let path = match path {
+                Ok(path) => path,
+                Err(error) => return ui.error("Could not choose the video", error),
+            };
+            ui.run(
+                "Checking video file…",
+                move |_| {
+                    live_video::check_source(&path)
+                        .map_err(|error| error.context(path.display()))?;
+                    Ok(path)
+                },
+                |ui, result| match result {
+                    Ok(path) => ui.set_video(Some(path)),
+                    Err(error) => ui.error("Could not use the video", error),
+                },
+            );
+        });
+    }
+
+    fn set_video(self: &Rc<Self>, path: Option<PathBuf>) {
+        if self.busy.get() {
             return;
         }
+        if let Some(Collection {
+            media: Media::Video(video),
+            ..
+        }) = &mut self.model.borrow_mut().draft
+        {
+            video.live_video = path;
+        } else {
+            return;
+        }
+        self.check_live_video();
+        self.repaint_actions();
+    }
+
+    fn enable_extension(self: &Rc<Self>) {
+        self.run(
+            "Enabling the GNOME Shell extension…",
+            |_| live::enable_extension(),
+            |ui, result| {
+                if let Err(error) = result {
+                    ui.error("Could not enable the extension", error);
+                }
+                ui.check_live_video();
+            },
+        );
+    }
+
+    // Check on selection, activation, return to the window and explicit enable only.
+    // Neither ordinary draft repaints nor the clock timer should contact GNOME Shell.
+    fn check_live_video(self: &Rc<Self>) {
+        let path = match &self.model.borrow().draft {
+            Some(Collection {
+                media: Media::Video(video),
+                ..
+            }) => video.live_video.clone(),
+            _ => return,
+        };
+        self.editor.live_video.show_source(path.as_deref());
+        if self.checking_video.replace(true) {
+            self.check_video_again.set(true);
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        glib::MainContext::default().spawn_local(async move {
+            let source = path.clone();
+            let (file, extension) = gio::spawn_blocking(move || {
+                (
+                    path.as_deref().map_or(Ok(()), live_video::check_source),
+                    live::extension_status(),
+                )
+            })
+            .await
+            .unwrap_or_else(|_| {
+                (
+                    Err(Error::new("The file could not be checked.")),
+                    Err(Error::new("The status check failed.")),
+                )
+            });
+            if let Some(ui) = weak.upgrade() {
+                ui.checking_video.set(false);
+                if ui.check_video_again.replace(false) {
+                    ui.check_live_video();
+                } else if ui.selected_kind() == Some(CollectionKind::Video) {
+                    ui.model.borrow_mut().unreadable_video = source.filter(|_| file.is_err());
+                    ui.editor.live_video.show_status(file, extension);
+                    ui.repaint_actions();
+                }
+            }
+        });
+    }
+
+    fn pick_files(self: &Rc<Self>, phase: Option<Phase>) {
+        let Some(id) = self.selected() else {
+            return;
+        };
         let filters = gio::ListStore::new::<gtk::FileFilter>();
         let images = gtk::FileFilter::new();
         images.set_name(Some("JPEG, PNG, WebP and AVIF"));
@@ -880,25 +1102,25 @@ impl Window {
                             .collect()
                     })
             };
-            let Some(ui) = weak.upgrade() else {
+            let Some(ui) = weak
+                .upgrade()
+                .filter(|ui| ui.selected().as_ref() == Some(&id))
+            else {
                 return;
             };
             match files {
                 Ok(files) => ui.import_files(files.into_iter().map(|f| f.path()).collect(), phase),
-                Err(error)
-                    if !error.matches(gtk::DialogError::Dismissed)
-                        && !error.matches(gtk::DialogError::Cancelled)
-                        && !error.matches(gio::IOErrorEnum::Cancelled) =>
-                {
-                    ui.error("Could not open files", error)
-                }
+                Err(error) if !dialog_cancelled(&error) => ui.error("Could not open files", error),
                 _ => {}
             }
         });
     }
 
     fn import_files(self: &Rc<Self>, files: Vec<Option<PathBuf>>, phase: Option<Phase>) {
-        if files.is_empty() || self.busy.get() {
+        if files.is_empty()
+            || self.busy.get()
+            || self.selected_kind() != Some(CollectionKind::Images)
+        {
             return;
         }
         let cancel = Arc::new(AtomicBool::new(false));
@@ -936,14 +1158,14 @@ impl Window {
                     ui.model.borrow_mut().library = library;
                     let count = ids.len();
                     let mut assigned = 0;
-                    ui.edit_images(|draft| {
+                    ui.edit_images(|schedule| {
                         if let Some(phase) = phase {
                             if let Some(id) = ids.into_iter().next() {
-                                draft.slot_mut(phase).asset = Some(id);
+                                schedule.slot_mut(phase).asset = Some(id);
                                 assigned = 1;
                             }
                         } else {
-                            for (slot, id) in draft
+                            for (slot, id) in schedule
                                 .slots
                                 .iter_mut()
                                 .filter(|s| s.asset.is_none())
@@ -977,6 +1199,7 @@ impl Window {
     }
 
     fn pick_asset(self: &Rc<Self>, phase: Phase) {
+        let Some(id) = self.selected() else { return };
         let assets: Vec<_> = self
             .model
             .borrow()
@@ -1021,9 +1244,10 @@ impl Window {
         let weak_dialog = dialog.downgrade();
         list.connect_row_activated(move |_, row| {
             if let Some(ui) = weak.upgrade()
+                && ui.selected().as_ref() == Some(&id)
                 && let Some(asset) = assets.get(row.index() as usize)
             {
-                ui.edit_images(|draft| draft.slot_mut(phase).asset = Some(asset.id.clone()));
+                ui.edit_images(|schedule| schedule.slot_mut(phase).asset = Some(asset.id.clone()));
                 ui.rebuild_thumbnails();
             }
             if let Some(dialog) = weak_dialog.upgrade() {
@@ -1098,6 +1322,12 @@ impl Window {
     }
 }
 
+fn dialog_cancelled(error: &glib::Error) -> bool {
+    error.matches(gtk::DialogError::Dismissed)
+        || error.matches(gtk::DialogError::Cancelled)
+        || error.matches(gio::IOErrorEnum::Cancelled)
+}
+
 fn describe_import(count: usize, assigned: usize, cancelled: bool) -> Option<String> {
     if cancelled {
         Some(format!("Import cancelled · {count} completed"))
@@ -1116,6 +1346,13 @@ fn describe_import(count: usize, assigned: usize, cancelled: bool) -> Option<Str
     }
 }
 
+fn kind_label(kind: CollectionKind) -> &'static str {
+    match kind {
+        CollectionKind::Images => "Image Collection",
+        CollectionKind::Video => "Video Collection",
+    }
+}
+
 fn collection_status(collection: &Collection, status: Option<&Status>) -> &'static str {
     if let Some(status) = status
         && let Some(active) = &status.active
@@ -1123,14 +1360,24 @@ fn collection_status(collection: &Collection, status: Option<&Status>) -> &'stat
     {
         if status.unavailable.is_some() {
             "Previously applied"
+        } else if status.interrupted {
+            "Wallpaper update interrupted"
         } else if status.external_change {
             "Changed outside Daylight"
-        } else if active.revision == collection.revision {
-            "Active"
         } else {
-            "Active · older revision"
+            match (collection.kind(), active.revision == collection.revision) {
+                (CollectionKind::Images, true) => "Active",
+                (CollectionKind::Images, false) => "Active · older revision",
+                (CollectionKind::Video, true) => "Applied",
+                (CollectionKind::Video, false) => "Applied · older revision",
+            }
         }
+    } else if collection.is_complete() {
+        kind_label(collection.kind())
     } else {
-        ""
+        match collection.kind() {
+            CollectionKind::Images => "Image Collection · Draft",
+            CollectionKind::Video => "Video Collection · Draft",
+        }
     }
 }
