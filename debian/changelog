@@ -1,3 +1,9 @@
+daylight (0.2.1) resolute; urgency=medium
+
+  * Recommend the GStreamer VA-API plugin for hardware-accelerated video playback.
+
+ -- Vinícius Yuji <111237473+viniyuji@users.noreply.github.com>  Tue, 29 Dec 2026 13:16:58 -0300
+
 daylight (0.2.0) resolute; urgency=medium
 
   * Add image and video collections. A video collection uses one local
